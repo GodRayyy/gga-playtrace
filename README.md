@@ -98,6 +98,8 @@ If a batch request has no receipt, `./gga status` reports `request_unconfirmed`.
 
 For unattended work, run `./gga fetch --wait 50` after launch to poll the recorded version for up to 50 minutes. The local process can stop at any time without cancelling the Kaggle job. Repeat the command later to resume. A completed fetch compares the saved source and inputs, verifies every episode, then records the stage. A failed run or an invalid archive stays in the private diagnostics directory and cannot pass a gate. The command never relaunches a job.
 
+If Kaggle temporarily denies a status read after confirming the batch is pending, the command allows up to two more polling cycles for that version, 45 seconds apart, within the remaining wait time. An unresolved initial denial, a changed receipt or a verification failure stops the wait. These extra retries apply only to status reads.
+
 ## Decide whether to advance
 
 | Stage | Games | Seeds per game | Seconds per arm | Pairs | Command |
