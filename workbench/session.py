@@ -1,8 +1,49 @@
+def _progress_shards(path):
+    import re
+    if not path:
+        return
+    try:
+        with open(path, 'rb') as stream:
+            end = stream.seek(0, 2)
+            stream.seek(max(0, end - 131072))
+            tail = stream.read(131072)
+    except (OSError, TypeError, ValueError):
+        return
+    matches = re.findall(rb'Loading [^\r\n]{0,96}shards:[^\r\n]{0,128}?\|\s*(\d{1,6})/(\d{1,6})(?=\s)', tail, re.I)
+    if matches:
+        done, total = map(int, matches[-1])
+        if 0 <= done <= total and total:
+            return f'{done}/{total}'
+
+
+def _report_startup(stop, started, clock):
+    while not stop.wait(60):
+        seconds = max(0, int(clock() - started))
+        shards = _progress_shards(globals().get('LOG'))
+        print('GGA_STARTUP', f'wait_s={seconds}', 'shards=' + (shards or 'unknown'), flush=True)
+
+
+def _await_backend():
+    import threading
+    deadline = time.time() - NOTEBOOK_START_TIME + 3600
+    stop = threading.Event()
+    monitor = threading.Thread(target=_report_startup, args=(stop, time.monotonic(), time.monotonic), daemon=True)
+    try:
+        monitor.start()
+    except RuntimeError:
+        return MANAGER.wait_until(deadline)
+    try:
+        return MANAGER.wait_until(deadline)
+    finally:
+        stop.set()
+        monitor.join(timeout=1)
+
+
 def ensure_backend():
     if not __debug__ or RERUN or chromium.wait() != 0:
         raise RuntimeError('Interactive evaluation requires the practice environment')
     if not MANAGER.ready():
-        if not MANAGER.wait_until(time.time() - NOTEBOOK_START_TIME + 3600):
+        if not _await_backend():
             show_log_tail()
             raise RuntimeError('Model startup timed out')
     for attempt in range(3):

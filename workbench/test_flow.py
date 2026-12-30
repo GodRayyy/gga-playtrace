@@ -214,5 +214,65 @@ def check_grade(stage):
             api.kernels_output.assert_not_called()
 
 
+class Startup(unittest.TestCase):
+    def load(self, **updates):
+        ns = dict(NOTEBOOK_START_TIME=1.0,
+                  time=SimpleNamespace(time=lambda: 4.0, monotonic=lambda: 3.0))
+        ns.update(updates)
+        exec((build.HERE / 'session.py').read_text(), ns)
+        return ns
+
+    def test_tail_and_latest_count(self):
+        parse = self.load()['_progress_shards']
+        self.assertIsNone(parse(None))
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'loader'
+            self.assertIsNone(parse(p))
+            marker = b'Loading safetensors checkpoint shards: 10% Completed | 1/8 [1s]'
+            p.write_bytes(marker + b'x' * 140000)
+            self.assertIsNone(parse(p))
+            with p.open('ab') as stream:
+                stream.write(b'\r' + marker + b'\rLoading weights shards: 75% | 6/8 [2s]\n')
+            self.assertEqual(parse(p), '6/8')
+            for line in (b'unrelated | 2/15 [pending]', b'Loading shards: | 9/8 ', b'Loading shards: | 1/'):
+                p.write_bytes(line)
+                self.assertIsNone(parse(p))
+
+    def test_message_does_not_echo_log(self):
+        stream = io.StringIO()
+        stop = SimpleNamespace(wait=Mock(side_effect=[False, False, True]))
+        clock = Mock(side_effect=[70, 130])
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'loader'
+            p.write_bytes(b'private detail\nLoading model shards: 10% | 1/10 [here]\n')
+            with contextlib.redirect_stdout(stream):
+                self.load(LOG=p)['_report_startup'](stop, 10, clock)
+        self.assertEqual(stream.getvalue().splitlines(),
+                         ['GGA_STARTUP wait_s=60 shards=1/10', 'GGA_STARTUP wait_s=120 shards=1/10'])
+
+    def test_single_deadline_and_cleanup(self):
+        for outcome in [True, False, RuntimeError('unavailable')]:
+            stop = Mock()
+            method = Mock(side_effect=[outcome])
+            run = self.load(MANAGER=SimpleNamespace(wait_until=method))['_await_backend']
+            with patch('threading.Event', return_value=stop), patch('threading.Thread') as monitor:
+                if isinstance(outcome, Exception):
+                    with self.assertRaisesRegex(RuntimeError, 'unavailable'):
+                        run()
+                else:
+                    self.assertIs(run(), outcome)
+            stop.set.assert_called_once()
+            monitor.return_value.join.assert_called_once()
+            method.assert_called_once_with(3603.0)
+
+    def test_monitor_optional(self):
+        method = Mock(return_value=True)
+        with patch('threading.Thread') as monitor:
+            monitor.return_value.start.side_effect = RuntimeError('no thread')
+            self.assertTrue(self.load(MANAGER=SimpleNamespace(wait_until=method))['_await_backend']())
+            method.assert_called_once_with(3603.0)
+            monitor.return_value.join.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
