@@ -34,4 +34,12 @@ def replay(ns,paths):
             assert ('hold'in choices)==(hold or drag)
             assert all(ns.GESTURES[k]in ns.mouse_instructions(choices)for k in choices)
         cases+=1
+    for x,y,kind in product(range(5),range(5),('click','clicks','hold','drag')):
+        item=dict(op=kind,xy=(x,y),buttons=['left'],keys=[])
+        safe=dict(op='click',xy=(100,100))
+        ops=[safe,item,safe]
+        kept,n=ns.retain_targets(ops,lambda p:p[0]==p[1] and p[0]<5)
+        expected=int(kind!='drag' and x==y)
+        assert n==expected and kept==([safe,safe]if expected else ops)
+        cases+=1
     return dict(traces=traces,decisions=decisions,synthetic_cases=cases)

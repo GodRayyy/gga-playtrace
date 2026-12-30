@@ -1,5 +1,59 @@
 import re
+import numpy as np
 from types import FunctionType
+
+
+def underlined_link(frame,x,y):
+    w,h=frame.size
+    if not (0<=x<w and 0<=y<h):
+        return False
+    left,top=max(0,x-16),max(0,y-20)
+    rgb=np.asarray(frame.crop((left,top,min(w,x+17),min(h,y+23))).convert('RGB'),dtype=np.int16)
+    r,g,b=rgb.transpose(2,0,1)
+    ink=b-np.maximum(r,g)
+    blue=(ink>=35)&(r<200)&(g<200)
+    bright=np.min(rgb,axis=2)>211
+    under=blue&(np.maximum(r,g)<125)
+    for line in range(max(11,y-top-1),min(len(blue)-2,y-top+20)):
+        if not under[line,x-left] or under[line].sum()<13:
+            continue
+        lo=hi=x-left
+        while lo>0 and under[line,lo-1]:
+            lo-=1
+        while hi+1<rgb.shape[1] and under[line,hi+1]:
+            hi+=1
+        if hi-lo<12:
+            continue
+        span=slice(lo,hi+1)
+        if not blue[max(0,y-top-2):min(line+1,y-top+4),span].any():
+            continue
+        glyphs=blue[line-11:line-1,span]
+        if bright[line+1:line+3,span].mean()<.85 or bright[line-11:line-1,span].mean()<.25:
+            continue
+        if .09<glyphs.mean()<.68 and np.count_nonzero(glyphs.any(axis=1))>=5:
+            return True
+    return False
+
+
+def protect_links(info):
+    text=' '.join(str(info.get(k)or '')for k in ('controls','description'))
+    return not re.search(r'\b(?:hyperlinks?|links?|urls?|websites?|underlined|hypertext)\b',text,re.I)
+
+
+def retain_targets(ops,check):
+    result=[]
+    removed=0
+    for op in ops:
+        kind=op['op']
+        left=kind=='clicks' or (kind=='click' and op.get('b','left')=='left')
+        left=left or (kind=='hold' and 'left' in op.get('buttons',()))
+        if left and op.get('xy') is not None and check(op['xy']):
+            removed+=1
+        else:
+            result.append(op)
+    if removed and all(x['op']=='wait'for x in result):
+        result=[]
+    return result,removed
 
 
 def gesture_set(info):
@@ -91,6 +145,10 @@ def clean_ops(ops):
 
 
 class ExperimentQwen(QwenAgent):
+    choices=()
+    link_frame=None
+    link_guard=False
+
     def _new_game(self):
         super()._new_game()
         self.turn_events=[]
@@ -107,7 +165,17 @@ class ExperimentQwen(QwenAgent):
                        UNSTICK_AFTER=float('inf'))
             self.scoped=FunctionType(fn.__code__,local,fn.__name__,fn.__defaults__,fn.__closure__)
             self.scope_cache=choices
-        return self.scoped(self,obs,tools)
+        self.link_frame=None
+        self.link_guard=protect_links(obs.info or {})
+        try:
+            return self.scoped(self,obs,tools)
+        finally:
+            self.link_frame=None
+
+    def _update_crop(self,frame,W,H):
+        if self.choices and self.link_guard:
+            self.link_frame=frame
+        return super()._update_crop(frame,W,H)
 
     def _warnings(self,refused,skey):
         warning=super()._warnings(refused,skey)
@@ -135,6 +203,13 @@ class ExperimentQwen(QwenAgent):
         clean=clean_ops(ops)
         if ops!=clean:
             self.turn_events.append(dict(kind='decision',source='control-palette',path='filtered',left=len(clean)))
+        if clean and self.link_frame is not None and self.link_frame.size==(W,H):
+            converter=Compiler(W,H,self.table,self.pointer,self.box)
+            def check(target):
+                return underlined_link(self.link_frame,*converter.pix(target))
+            clean,n=retain_targets(clean,check)
+            if n:
+                self.turn_events.append(dict(kind='decision',source='control-palette',path='link',count=n))
         return super()._send(clean,W,H,el,skey if clean else None)
 
 

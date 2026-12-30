@@ -103,3 +103,48 @@ class Experiment(unittest.TestCase):
         program=[dict(op=k)for k in ('drag','click','move','scroll','wait')]
         self.assertEqual(ns.clean_ops(program),program)
         self.assertEqual(ns.clean_ops([]),[])
+
+    def test_underlined_text(self):
+        from PIL import Image,ImageDraw
+        e=self.model()
+        im=Image.new('RGB',(180,90),'white')
+        draw=ImageDraw.Draw(im)
+        for i in range(20,160,6):
+            draw.line((i,40,i,48),fill='blue',width=2)
+        self.assertFalse(e.underlined_link(im,83,42))
+        draw.line((20,50,160,50),fill='blue')
+        self.assertTrue(e.underlined_link(im,83,42))
+        self.assertTrue(e.underlined_link(im,83,50))
+        self.assertFalse(e.underlined_link(im,83,34))
+        for x,y in [(-1,3),(2,7),(20,80),(83,52),(170,87),(190,110)]:
+            self.assertFalse(e.underlined_link(im,x,y))
+        draw.rectangle((20,40,160,50),fill='blue')
+        self.assertFalse(e.underlined_link(im,83,42))
+
+    def test_link_instructions(self):
+        e=self.model()
+        self.assertTrue(e.protect_links(dict(controls='Use the mouse. Click to start.')))
+        for term in ('link','Hyperlinks','URLs','website','underlined text'):
+            for key in ('controls','description'):
+                self.assertFalse(e.protect_links({key:'Select a '+term+'.'}))
+
+    def test_hide_only_detected_targets(self):
+        from copy import deepcopy
+        e=self.model()
+        hit=(50,40)
+        skip=lambda p:p==hit
+        first=dict(op='click',b='left',xy=hit)
+        second=dict(op='clicks',n=5,xy=hit)
+        safe=dict(op='click',b='left',xy=(20,40))
+        move=dict(op='move',xy=hit)
+        menu=dict(first,b='right')
+        drag=dict(op='drag',xy=hit,xy2=(30,45))
+        hold=dict(op='hold',buttons=['left'],keys=[],xy=hit,ms=90)
+        wait=dict(op='wait',ms=120)
+        ops=[move,first,second,menu,hold,safe,drag]
+        old=deepcopy(ops)
+        self.assertEqual(e.retain_targets(ops,skip),([move,menu,safe,drag],3))
+        self.assertEqual(e.retain_targets([first,wait],skip),([],1))
+        self.assertEqual(e.retain_targets([wait],skip),([wait],0))
+        self.assertEqual(e.retain_targets(ops,lambda p:False),(ops,0))
+        self.assertEqual(ops,old)
