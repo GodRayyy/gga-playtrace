@@ -37,6 +37,12 @@ python -m pip install -r requirements.txt
 | [finish-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/finish-inputs) | 结合正在执行的动作和实际推理时间，保护尚未完成的按键、点击和拖动 | 动作截断与额外延时 |
 | [click-verifier](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-verifier) | 画面稳定后放大局部，复核一次点击 | 改错目标和额外推理开销 |
 | [observe-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/observe-inputs) | 单次点击或拖动后，等待有机会显示操作结果的画面，再请求下一步 | 重复操作次数和等待反馈的耗时 |
+| [quick-turns](https://github.com/GodRayyy/gga-playtrace/tree/experiment/quick-turns) | 棋盘稳定时，快速决策最多续走两步，遇到歧义就交给规划器重新判断 | 节省的时间、被拒绝的续步和失效的计划 |
+| [motion-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/motion-lead) | 用前一帧验证目标运动，按近期输入延迟预测动作生效时的位置 | 预测误差、可匹配的目标比例和额外推理时长 |
+| [click-outcome](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-outcome) | 对照连续点击前后的局部画面，标明刚生效的下一次输入 | 背景动画误触发和遗漏的点击反馈 |
+| [resume-clicks](https://github.com/GodRayyy/gga-playtrace/tree/experiment/resume-clicks) | 在简单点击任务中，连续完成两次独占规划动作后恢复快速决策 | 等待耗时、有限步数谜题中的误操作 |
+| [pointer-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/pointer-lead) | 快速决策有延迟时，依据最近四帧的运动方向修正鼠标瞄准位置 | 目标停下、转向或选点偏差时的误判 |
+| [check-handoff](https://github.com/GodRayyy/gga-playtrace/tree/experiment/check-handoff) | 规划期间若快速决策已发出多个动作，在首次接管前复核鼠标目标 | 目标过期、画面轻微平移和误撤销的有效动作 |
 
 另有一个[样例移动规划实验](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon)。如果轨迹先模拟正在执行的动作，就要等新指令生效后再比较各方向的位置。在该分支运行 `python -m unittest workbench.test_guidance` 即可检查。这个示例独立于 GPU 评测。
 
@@ -58,6 +64,12 @@ kaggle auth login
 
 - **交互调试**　连接干净的 Kaggle Jupyter 会话，打开 `live/gga-playtrace.ipynb` 并运行两格。完成后先保存再执行 `./gga collect`。每次只改 [workbench/src](workbench/src) 中的一项策略，执行 `./gga prepare` 并确认编辑器已更新，通常只需重跑第二格。启动环境或模型变化后重新初始化。
 - **后台评测**　`./gga batch` 只预览，`./gga batch --run` 才会启动消耗配额的独立任务。`./gga remote` 查状态，`./gga fetch` 按回执取回对应结果。切换候选后也能用 `./gga fetch --build 构建编号 --stage screen` 取回旧任务。
+
+实验室等待模型时，每分钟在日志中输出一次 `GGA_STARTUP`，显示已等待的秒数和最近一次报告的模型分片数。无法读取进度时显示 `unknown`。分片加载完成后还需要预热。
+
+私有评测先等模型 60 分钟。若分片已完成至少三分之二，且最近十分钟仍有进展，可每次延长十分钟，最多累计等 100 分钟。延长期间会消耗 GPU 配额。进度缺失、停滞或服务重启时不再延长。比赛入口沿用原来的启动设置。
+
+用 `./gga remote --progress` 按本地回执查询具体版本，读取日志最多六秒，显示启动进度与日志中已出现的局数。可用 `./gga remote --progress --build BUILD_ID --stage blind` 查询较早的阶段。日志可能不完整，核验结果请用 `./gga fetch`。
 
 启动任务后，可用 `./gga fetch --wait 50` 在本机限时等待 50 分钟，按版本号自动取回结果。关闭本机进程不会取消云端任务，之后可以再次执行取回命令。归档前会核对该版本的代码、输入、逐局记录和评分规则。任务失败或数据异常时，诊断文件留在本机，不计入成绩，也不会自动重发任务。
 

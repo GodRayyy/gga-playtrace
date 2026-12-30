@@ -108,12 +108,25 @@ def main(args):
     if args.action in ('remote', 'fetch') or (args.action == 'batch' and args.run):
         require(cloud.LAB_ID is not None, 'Connect your private Kaggle notebook in .playtrace.json')
     if args.action == 'remote':
-        return dict(lab=cloud.LAB, state=cloud.status(cloud.client(), cloud.LAB))
+        require(not getattr(args, 'stage', None) or getattr(args, 'build', None),
+                'Use --stage with --build')
+        if not getattr(args, 'progress', False):
+            require(not getattr(args, 'build', None), 'Use --build with --progress')
+            return dict(lab=cloud.LAB, state=cloud.status(cloud.client(), cloud.LAB))
     source = None
-    if args.action in ('fetch', 'diagnose') and args.build:
+    if args.action in ('fetch', 'diagnose', 'remote') and args.build:
         require(re.fullmatch('[a-f0-9]{20}', args.build), 'Invalid build')
         source = RUNS / args.build / (args.stage or 'screen') / 'lab.ipynb'
     root, stage, panel, doc = current(source)
+    if args.action == 'remote':
+        from .progress import sample
+        require((root / stage / 'receipt.json').is_file(), 'No receipt for this stage')
+        ref = cloud.batch_ref(root, stage)
+        api = cloud.client()
+        state = cloud.status(api, ref)
+        jobs = [job for phase in panel.PHASES if phase.startswith(stage) for job in panel.schedule(phase)]
+        return dict(ref=ref, state=state, build=root.name, stage=stage,
+                    log=sample(api, ref, state, root.name, stage, jobs))
     if args.action == 'diagnose':
         return diagnostics.analyze(root, panel, review(root, panel), args.stage or stage)
     if args.action == 'collect':
@@ -160,7 +173,10 @@ def cli():
     collect = modes.add_parser('collect', help='校验并归档 Notebook 或目录里的结果')
     collect.add_argument('folder', nargs='?', type=Path)
     modes.add_parser('save', help='仅私有快存到 Kaggle，不启动 GPU')
-    modes.add_parser('remote', help='只读检查实验 Notebook 的批处理状态')
+    remote = modes.add_parser('remote', help='只读检查实验 Notebook 的批处理状态')
+    remote.add_argument('--progress', action='store_true', help='按回执查看模型启动与已记录局数')
+    remote.add_argument('--build', help='配合 --progress 查看指定构建')
+    remote.add_argument('--stage', choices=STAGES, help='配合 --build 指定阶段，默认初筛')
     batch = modes.add_parser('batch', help='预览私有后台评测')
     batch.add_argument('--run', action='store_true', help='实际启动一次 Kaggle GPU 实验，会消耗配额')
     fetch = modes.add_parser('fetch', help='按已记录的 Kaggle 版本号取回评测结果')

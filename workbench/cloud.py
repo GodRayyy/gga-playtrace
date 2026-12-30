@@ -24,8 +24,19 @@ def lookup(call, *args, **kwargs):
             time.sleep(delay)
 
 
+def _session_status(api, name):
+    denied = f"Cannot access kernel '{name}' (Permission 'kernels.get' was denied)."
+    for delay in (2, 6, None):
+        try:
+            return lookup(api.kernels_status, name)
+        except ValueError as exc:
+            if delay is None or not str(exc).startswith(denied):
+                raise
+            time.sleep(delay)
+
+
 def status(api, name):
-    return str(lookup(api.kernels_status, name).status).split('.')[-1]
+    return str(_session_status(api, name).status).split('.')[-1]
 
 
 def verify_target(api, cfg):
@@ -117,7 +128,7 @@ def fetch(root, stage, panel):
                 'Verified archives changed')
         return review(root, panel)
     api = client()
-    result = lookup(api.kernels_status, ref)
+    result = _session_status(api, ref)
     state = str(result.status).split('.')[-1]
     if state not in ('COMPLETE', 'ERROR', 'CANCEL_ACKNOWLEDGED'):
         return dict(ref=ref, state=state)

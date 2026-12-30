@@ -41,6 +41,12 @@ Each branch below starts from the V6.2 baseline. Select one before preparing a l
 | [finish-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/finish-inputs) | Use the live input schedule and inference time to protect pending taps, clicks and drags | Interrupted gestures and extra delay |
 | [click-verifier](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-verifier) | Check a proposed click against an enlarged crop when the image has settled | Misplaced corrections and the cost of a second model call |
 | [observe-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/observe-inputs) | Allow a fresh observation after an isolated click or drag before asking the actor for another move | Duplicate commands and the cost of waiting for feedback |
+| [quick-turns](https://github.com/GodRayyy/gga-playtrace/tree/experiment/quick-turns) | Use the fast actor to continue a settled turn for up to two gestures before the next full review | Time saved, rejected follow-ups and stale instructions |
+| [motion-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/motion-lead) | Show the actor where moving objects may be when the next input arrives, after checking their motion against earlier pixels | Forecast error, match coverage and extra inference time |
+| [click-outcome](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-outcome) | Compare frames at the time of a click and after a local change, with the newer input marked as pending | False matches from background animation and lost coverage |
+| [resume-clicks](https://github.com/GodRayyy/gga-playtrace/tree/experiment/resume-clicks) | Let the fast actor resume after two consecutive planned turns in simple clicking tasks | Recovery after slow decisions and accidental moves in constrained puzzles |
+| [pointer-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/pointer-lead) | Predict the impact point for a delayed mouse action when four recent frames agree on the motion | Misses after stops, reversals and localization errors |
+| [check-handoff](https://github.com/GodRayyy/gga-playtrace/tree/experiment/check-handoff) | Check the first planned mouse target again if the actor kept playing during planning | Stale targets, minor screen shifts and useful commands that were dropped |
 
 The [movement planning example](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon) is a separate exercise using a sample solver. If a trajectory starts with the action already in flight, compare destinations after the next command has had time to move. Run `python -m unittest workbench.test_guidance` on that branch. This example leaves the GPU benchmark unchanged.
 
@@ -64,6 +70,12 @@ To use the optional Kaggle controls, create a local `.playtrace.json` with `{"ow
 
 - **Interactive** — Connect a fresh Kaggle Jupyter session. Run both cells once. After editing [the policy](workbench/src), save completed outputs, run `./gga collect`, then `./gga prepare`. Confirm the editor reloaded the new build and run only the second cell. Restart after changing the bootstrap or model.
 - **Batch** — `./gga batch` previews the job. Only `./gga batch --run` starts a new GPU session. It consumes quota. Check `./gga remote` and retrieve the exact version with `./gga fetch`. Use `./gga fetch --build BUILD_ID --stage screen` if the local notebook has moved on.
+
+When the lab waits for the model, `GGA_STARTUP` reports elapsed wait time and the most recent checkpoint shard count every minute. A missing count appears as `unknown`. A completed shard count can still precede warmup.
+
+The private lab waits up to 60 minutes for the backend. If at least two thirds of the shards have loaded and the count is still advancing over the last ten minutes, the lab allows another ten minutes at a time, up to 100 minutes total. Extensions use GPU quota. Missing progress, a stalled count or a server restart ends the extension policy. The competition entry keeps its original startup settings.
+
+Use `./gga remote --progress` to check the version in the local receipt. The command samples the log for up to six seconds and shows the last startup marker and number of results seen. For a previous stage, use `./gga remote --progress --build BUILD_ID --stage blind`. Missing or partial logs can undercount games. Use `./gga fetch` to verify the batch.
 
 For unattended work, run `./gga fetch --wait 50` after launch to poll the recorded version for up to 50 minutes. The local process can stop at any time without cancelling the Kaggle job. Repeat the command later to resume. A completed fetch compares the saved source and inputs, verifies every episode, then records the stage. A failed run or an invalid archive stays in the private diagnostics directory and cannot pass a gate. The command never relaunches a job.
 
