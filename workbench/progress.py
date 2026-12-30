@@ -64,6 +64,8 @@ def _progress(events, build, stage, tasks):
         pass
     except Exception:
         result['log_unavailable'] = True
+    if result['last_marker'] is None:
+        return {'log_unavailable': True}
     return result
 
 
