@@ -8,7 +8,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import cloud, upstream
+from . import cloud, diagnostics, upstream
 from .protocol import reviewed_panel
 from .build import (AGENT, LIVE, RUNS, STAGES, assemble, encoded, immutable,
                     offline, read, render, require, sha, sources)
@@ -97,7 +97,7 @@ def compact(report):
 def main(args):
     if args.action == 'test':
         subprocess.run([AGENT, '-B', '-m', 'unittest', 'workbench.test_flow', 'workbench.test_offline',
-                        'workbench.test_protocol', 'workbench.test_batch'], check=True)
+                        'workbench.test_protocol', 'workbench.test_batch', 'workbench.test_diagnostics'], check=True)
         return dict(tests='passed')
     if args.action == 'check':
         return offline()
@@ -110,10 +110,12 @@ def main(args):
     if args.action == 'remote':
         return dict(lab=cloud.LAB, state=cloud.status(cloud.client(), cloud.LAB))
     source = None
-    if args.action == 'fetch' and args.build:
+    if args.action in ('fetch', 'diagnose') and args.build:
         require(re.fullmatch('[a-f0-9]{20}', args.build), 'Invalid build')
-        source = RUNS / args.build / args.stage / 'lab.ipynb'
+        source = RUNS / args.build / (args.stage or 'screen') / 'lab.ipynb'
     root, stage, panel, doc = current(source)
+    if args.action == 'diagnose':
+        return diagnostics.analyze(root, panel, review(root, panel), args.stage or stage)
     if args.action == 'collect':
         files = attachments(doc) if args.folder is None else (
             (p.stem, p.read_bytes()) for p in sorted(args.folder.glob(stage + '*.zip')))
@@ -152,6 +154,9 @@ def cli():
     prep.add_argument('stage', choices=STAGES, nargs='?', default='screen')
     prep.add_argument('--trial', default='main', help='独立复测编号')
     modes.add_parser('status', help='显示已归档进度及当前源码状态')
+    diagnose = modes.add_parser('diagnose', help='按动作生效帧核对时长和干预，保留原始评分规则')
+    diagnose.add_argument('--build', help='分析已归档的构建编号')
+    diagnose.add_argument('--stage', choices=STAGES, help='默认使用当前阶段，指定构建后默认初筛')
     collect = modes.add_parser('collect', help='校验并归档 Notebook 或目录里的结果')
     collect.add_argument('folder', nargs='?', type=Path)
     modes.add_parser('save', help='仅私有快存到 Kaggle，不启动 GPU')
