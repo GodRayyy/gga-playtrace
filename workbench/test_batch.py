@@ -439,13 +439,13 @@ class OpeningRecovery(unittest.TestCase):
         self.root = Path(tmp.name) / 'screen1'
         self.dest = self.root / 'example/base'
         self.dest.mkdir(parents=True)
-        self.first = dict(phase='screen1', game='example', variant='base', seconds=3, seed=1)
+        self.first = dict(phase='screen1', game='example', variant='base', seconds=10, seed=1)
         self.job = dict(self.first)
         (self.root / 'jobs.json').write_bytes(build.encoded([self.job]))
         self.bad = dict(self.first, valid=False, coach_policy='upstream', reason='missing or unstable reader',
-                        elapsed=3., reader_lost=dict(count=1, reason='reader returned no state', at_s=2.1),
+                        elapsed=10., reader_lost=dict(count=1, reason='reader returned no state', at_s=2.1),
                         reloads=1, relaunches=0, incidents=[], refusals=0, observer_failures=None, coach_errors=0)
-        self.steps = [dict(t=2., ok=True, refused=None, dropped=[dict(code='reload')])]
+        self.steps = [dict(t=2., frame=40, applied=144, ok=True, refused=None, dropped=[dict(code='reload')])]
         self.ready = Mock()
         self.calls = []
 
@@ -476,6 +476,20 @@ class OpeningRecovery(unittest.TestCase):
         for score in (0, 1, 1000, None):
             row = dict(self.bad, raw=score, normalized=score)
             self.assertTrue(self.session._lost_opener(self.first, row, self.steps, 'base'))
+
+    def test_reader_loss_during_a_longer_decision(self):
+        self.steps[0].update(t=1.6, frame=32)
+        self.steps.append(dict(t=7.2, frame=144, ok=True, refused=None, dropped=[]))
+        self.assertTrue(self.session._lost_opener(self.first, self.bad, self.steps, 'base'))
+        self.steps[1]['frame'] += 4
+        self.assertFalse(self.session._lost_opener(self.first, self.bad, self.steps, 'base'))
+
+    def test_opening_requires_the_reload_interval(self):
+        for attrs in (dict(frame=None), dict(frame=40.), dict(applied=None), dict(applied=144.),
+                      dict(frame=44,t=2.2), dict(frame=41,t=2.05), dict(applied=140),
+                      dict(applied=148), dict(applied=145), dict(applied=204), dict(applied=44)):
+            trace = [dict(self.steps[0], **attrs)]
+            self.assertFalse(self.session._lost_opener(self.first, self.bad, trace, 'base'), attrs)
 
     def test_wrong_failure_never_retried(self):
         for change in (dict(valid=True), dict(phase='screen2'), dict(variant='candidate'),
