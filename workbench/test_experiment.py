@@ -110,3 +110,66 @@ class Experiment(unittest.TestCase):
         with patch.object(offline.RecordedAgent,'_step',abort),self.assertRaisesRegex(RuntimeError,'stop'):
             bot._step(None,None)
         self.assertIsNone(bot.patch_frame)
+
+    def test_pair_geometry(self):
+        from PIL import Image,ImageDraw
+        try:
+            import cv2
+        except (ImportError,OSError):
+            self.skipTest('Optional OpenCV')
+        ns=self.config()
+        for scale in (1,2,4):
+            img=Image.new('RGB',(600*scale,320*scale),(58,92,119))
+            pen=ImageDraw.Draw(img)
+            def square(x,y,c):
+                pen.rectangle((x*scale,y*scale,(x+12)*scale-1,(y+12)*scale-1),fill=c)
+            for x in (30,185,358,523):
+                square(x,20,'yellow')
+                square(x,32,'blue')
+                square(x,190,'red')
+                square(x+12,190,'lime')
+            hits=ns.detail_patches(img)
+            self.assertEqual(len(hits),8)
+            sampling=.5*(-(-img.width//800))/scale if scale>2 else 0
+            for j,x in enumerate((30,185,358,523)):
+                for tag,u,v,a,b in ((*hits[2*j],x+6,32),(*hits[2*j+1],x+12,196)):
+                    self.assertEqual(tag,'yellow over blue' if b==32 else 'red beside green')
+                    self.assertAlmostEqual(u*600/999,a,delta=sampling+300/999)
+                    self.assertAlmostEqual(v*320/999,b,delta=sampling+160/999)
+
+    def test_quiet_and_crowded(self):
+        from PIL import Image,ImageDraw
+        from unittest.mock import patch
+        import sys
+        ns=self.config()
+        for mode in ('RGBA','L','RGB'):
+            self.assertEqual(ns.compact_colors(Image.new(mode,(400,300))),[])
+        img=Image.new('RGB',(640,480))
+        pen=ImageDraw.Draw(img)
+        for i in range(26):
+            x,y=20+i%8*76,20+i//8*100
+            pen.rectangle((x,y,x+13,y+13),fill='blue')
+            pen.rectangle((x,y+14,x+13,y+27),fill='red' if i%2 else 'yellow')
+            if i==3:
+                self.assertEqual(ns.compact_colors(img),[])
+        with patch.dict(sys.modules,{'cv2':None}):
+            self.assertEqual(ns.detail_patches(img),[])
+        try:
+            import cv2
+        except (ImportError,OSError):
+            self.skipTest('Optional OpenCV')
+        hits=ns.detail_patches(img)
+        self.assertEqual(len(hits),len(set(hits)))
+        self.assertEqual(len(hits),20)
+        self.assertTrue(all(label in ('blue over yellow','blue over red') for label,x,y in hits))
+
+    def test_far_apart_hues_are_not_joined(self):
+        from PIL import Image,ImageDraw
+        ns=self.config()
+        image=Image.new('RGB',(520,288))
+        pen=ImageDraw.Draw(image)
+        for i in range(16):
+            x,y=48+i%4*104,24+i//4*72
+            pen.rectangle((x,y,x+10,y+10),fill=('red','yellow','blue')[i%3])
+        self.assertEqual(ns.compact_colors(image),[])
+        self.assertLessEqual(len(ns.detail_patches(image)),8)
