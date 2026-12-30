@@ -189,8 +189,21 @@ def _lost_opener(cfg, row, trace, base):
     if (type(elapsed) not in (int, float) or not abs(elapsed - cfg['seconds']) <= .050001
             or type(at) not in (int, float) or not 0 < at <= elapsed):
         return False
-    drops = [(s['t'], d.get('code')) for s in trace for d in s.get('dropped') or ()]
-    return (len(drops) == 1 and drops[0][1] == 'reload' and 0 <= at - drops[0][0] <= .25
+    drops = [(i, d.get('code')) for i, s in enumerate(trace) for d in s.get('dropped') or ()]
+    if len(drops) != 1 or drops[0][1] != 'reload':
+        return False
+    index = drops[0][0]
+    step = trace[index]
+    frame, applied = step.get('frame'), step.get('applied')
+    fps, cadence, reload_seconds = 20, 4, 5
+    if (type(frame) is not int or type(applied) is not int or frame % cadence or applied % cadence
+            or not 0 <= frame <= at * fps or step.get('t') != frame / fps
+            or not frame + fps * reload_seconds <= applied <= elapsed * fps):
+        return False
+    if index + 1 < len(trace) and trace[index + 1].get('frame') != applied:
+        return False
+    lag = applied - round(at * fps) - fps * reload_seconds
+    return (-1 <= lag <= cadence + 1
             and all(s.get('ok') is True and not s.get('refused') for s in trace))
 
 
