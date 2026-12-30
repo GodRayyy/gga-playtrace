@@ -30,6 +30,15 @@ def retry_restart(previous,stamp,obs):
     return old and now>=stamp and any(d.get('code') in ('reload','relaunch') for d in drops)
 
 
+def keep_retry(slot,player,last,obs):
+    if obs.elapsed_s<last or obs.elapsed_s==last and not obs.last_action:
+        return
+    if retry_restart(player.desc,player.last_elapsed,obs):
+        return player.desc,player.retry
+    if slot and slot[0]==str(obs.info.get('description','')):
+        return slot
+
+
 class RetryBook:
     def __init__(self):
         self.notes={}
@@ -80,7 +89,8 @@ class ExperimentQwen(QwenAgent):
 
     def _step(self,obs,tools):
         self.turn_events=[]
-        self.carry_retry=self.retry if retry_restart(self.desc,self.last_elapsed,obs) else None
+        if retry_restart(self.desc,self.last_elapsed,obs):
+            self.carry_retry=self.retry
         try:
             return super()._step(obs,tools)
         finally:
@@ -118,8 +128,28 @@ class ExperimentQwen(QwenAgent):
         return text
 
 
+class RetryOpening(OpeningStart):
+    def __init__(self):
+        self.slot=None
+        super().__init__()
+        self.gemma=ExperimentQwen()
+
+    def reset_game(self):
+        self.slot=None
+        super().reset_game()
+
+    def step(self,obs,tools):
+        player=self.gemma
+        self.slot=keep_retry(self.slot,player,self.last_elapsed,obs)
+        player.carry_retry=self.slot[1] if self.slot else None
+        try:
+            return super().step(obs,tools)
+        finally:
+            if player.last_elapsed==obs.elapsed_s:
+                self.slot=None
+            player.carry_retry=None
+
+
 class ExperimentAgent(Dispatch):
     def __init__(self):
-        starter=OpeningStart()
-        starter.gemma=ExperimentQwen()
-        super().__init__(fallback=starter)
+        super().__init__(fallback=RetryOpening())

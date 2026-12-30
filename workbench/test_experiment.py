@@ -83,3 +83,72 @@ class Experiment(unittest.TestCase):
         self.assertEqual(amended.count('RETRY:'),1)
         self.assertEqual(amended.replace(e.RETRY_SPEC+'\n',''),system)
         self.assertLess(amended.index('RETRY:'),amended.index('PLAN:'))
+
+    def test_retry_through_double_reset(self):
+        from types import SimpleNamespace
+        e=self.config()
+        player=e.ExperimentQwen()
+        player.desc='maze'
+        player.last_elapsed=2.
+        player.retry.update('RETRY: fell in pit -> jump earlier')
+        before=player.retry
+        x=SimpleNamespace(elapsed_s=7.4,last_action={'dropped':[dict(code='reload')]},info=dict(description='maze'))
+        slot=e.keep_retry(None,player,2.,x)
+        self.assertIs(slot[1],before)
+        for _ in range(2):
+            player.carry_retry=slot[1]
+            player.desc=None
+            player.last_elapsed=float('inf')
+            player._new_game()
+            player.carry_retry=None
+            self.assertIs(player.retry,before)
+            x.last_action={'ok':True}
+            slot=e.keep_retry(slot,player,x.elapsed_s-.2,x)
+            self.assertIs(slot[1],before)
+        x.info['description']='garden'
+        self.assertIsNone(e.keep_retry(slot,player,7.,x))
+        x.info['description']='maze'
+        self.assertIsNone(e.keep_retry(slot,player,9.,x))
+        x.last_action={}
+        self.assertIsNone(e.keep_retry(slot,player,7.4,x))
+        player._new_game()
+        self.assertFalse(player.retry.notes)
+
+    def test_wrapper_retention(self):
+        from types import SimpleNamespace
+        e=self.config()
+        path=build.HERE/'src/strategy.py'
+        class Starter:
+            def __init__(self):
+                self.last_elapsed=1.
+            def step(self,obs,tools):
+                self.last_elapsed=obs.elapsed_s
+                if obs.last_action.get('dropped'):
+                    self.gemma.desc=None
+                    self.gemma.last_elapsed=float('inf')
+                    self.gemma._new_game()
+                if tools:
+                    self.gemma._new_game()
+                    self.gemma.last_elapsed=obs.elapsed_s
+                return tools
+            def reset_game(self):
+                self.gemma._new_game()
+        env=dict(vars(e),OpeningStart=Starter)
+        exec(path.read_text(),env)
+        wrapper=env['RetryOpening']()
+        wrapper.gemma.last_elapsed=1.
+        wrapper.gemma.desc='sort'
+        wrapper.gemma.retry.update('RETRY: ran out of time -> press faster')
+        obs=SimpleNamespace(elapsed_s=6.4,info=dict(description='sort'),
+                            last_action=dict(dropped=[dict(code='relaunch')]))
+        wrapper.step(obs,False)
+        self.assertTrue(wrapper.slot)
+        self.assertIsNone(wrapper.gemma.carry_retry)
+        obs.elapsed_s+=.4
+        obs.last_action={'ok':True}
+        wrapper.step(obs,True)
+        self.assertTrue(wrapper.gemma.retry.notes)
+        self.assertIsNone(wrapper.slot)
+        self.assertIsNone(wrapper.gemma.carry_retry)
+        wrapper.reset_game()
+        self.assertFalse(wrapper.gemma.retry.notes)
