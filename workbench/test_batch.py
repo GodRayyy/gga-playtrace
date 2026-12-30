@@ -166,6 +166,48 @@ class Batch(unittest.TestCase):
         self.assertEqual(len(list(folder.glob('*.zip'))), 2)
         self.assertFalse(list(self.root.glob('*.zip')))
 
+    def test_transient_log_and_output_denials_preserve_diagnostics(self):
+        ref = build.LAB + '/9'
+        denied = ValueError(f"Cannot access kernel '{ref}' (Permission 'kernels.get' was denied).")
+        self.api.kernels_status.return_value.status = 'ERROR'
+        self.api.kernels_logs.side_effect = [denied, 'verified example log']
+        def output(*args, **kwargs):
+            if self.api.kernels_output.call_count == 1:
+                raise denied
+            return self.output(*args, **kwargs)
+        self.api.kernels_output.side_effect = output
+        with patch.object(cloud.time, 'sleep') as wait:
+            result = self.fetch()
+        self.assertEqual([c.args for c in wait.call_args_list], [(2,), (2,)])
+        self.assertEqual([c.args for c in self.api.kernels_logs.call_args_list], [(ref,), (ref,)])
+        attempts = self.api.kernels_output.call_args_list
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], attempts[1])
+        folder = Path(result['diagnostic'])
+        self.assertEqual(next(folder.glob('*.log')).read_text(), 'verified example log')
+        self.assertEqual(len(list(folder.glob('*.zip'))), 2)
+        self.assertFalse((self.folder / 'verified.json').exists())
+        self.assertFalse(list(self.root.glob('*.zip')))
+
+    def test_exhausted_log_denial_still_saves_output(self):
+        ref = build.LAB + '/9'
+        denied = ValueError(f"Cannot access kernel '{ref}' (Permission 'kernels.get' was denied).")
+        self.api.kernels_status.return_value.status = 'ERROR'
+        self.api.kernels_logs.side_effect = denied
+        with patch.object(cloud.time, 'sleep') as wait:
+            result = self.fetch()
+        self.assertEqual([c.args for c in wait.call_args_list], [(2,), (6,)])
+        self.assertEqual(self.api.kernels_logs.call_count, 3)
+        self.api.kernels_output.assert_called_once()
+        folder = Path(result['diagnostic'])
+        self.assertIn('logs unavailable', build.read(next(folder.glob('*.json')))['reason'])
+        self.assertEqual(len(list(folder.glob('*.zip'))), 2)
+
+    def test_read_retry_blocks_writes(self):
+        with self.assertRaisesRegex(ValueError, 'read-only'):
+            cloud._kernel_read(self.api, 'kernels_push', build.LAB)
+        self.assertFalse(self.api.mock_calls)
+
     def test_wrong_source(self):
         self.remote = build.notebook({'boot': 'different=1', 'evaluate': 'pass'}, {})
         with self.assertRaisesRegex(ValueError, 'Remote code mismatch'):
