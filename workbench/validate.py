@@ -71,7 +71,8 @@ def _episode(folder, cfg, row, design):
     _require(row['wait_s'] == round(waits, 3), 'wait time mismatch')
     _require(delays and row['actions'] == len(delays), 'action count')
     delays.sort()
-    _require(row['max_s'] == delays[-1] and row['p95_s'] == delays[math.ceil(.95 * len(delays)) - 1],
+    _require(row['max_s'] == max(s['seconds'] for s in trace)
+             and row['p95_s'] == delays[math.ceil(.95 * len(delays)) - 1],
              'decision latency mismatch')
 
 

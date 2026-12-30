@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from . import build, cloud, flow
+from . import build, cloud, flow, validate
 
 
 class Batch(unittest.TestCase):
@@ -96,3 +96,23 @@ class Batch(unittest.TestCase):
         with patch.object(flow, 'main', side_effect=states), patch.object(flow.time, 'sleep') as sleep:
             self.assertEqual(flow.monitor(None, 120), states[-1])
             self.assertEqual(sleep.call_count, 2)
+
+    def test_slow_skip_only_counts_towards_maximum(self):
+        first = build.sha(b'first')[:16]
+        (self.folder / 'first.jpg').write_bytes(b'first')
+        (self.folder / 'last.jpg').write_bytes(b'last')
+        step = dict(screen=first, events=[], ok=True, refused=None, params={}, mode='act', best=1)
+        trace = [dict(step, t=0, frame=0, applied=1, tool='click', seconds=.1),
+                 dict(step, t=1, frame=20, applied=27, tool='skip', seconds=.3)]
+        (self.folder / 'trace.json').write_bytes(build.encoded(trace))
+        row = dict(valid=True, coach_policy='upstream', seconds=2, elapsed=2, raw=1, checkpoints={'2': 1},
+                   actions=1, calls=2, first_hash=first, late=None, changes=[], events={}, wait_s=0,
+                   p95_s=.1, reason='', incidents=[], reader_lost=False, observer_failures=0, refusals=0,
+                   coach_errors=0, reloads=0, relaunches=0, coach_calls=0)
+        def check(maximum):
+            row['max_s'] = maximum
+            (self.folder / 'episode.json').write_bytes(build.encoded(row))
+            validate._episode(self.folder, {'seconds': 2}, row, self.panel)
+        check(.3)
+        with self.assertRaisesRegex(ValueError, 'latency mismatch'):
+            check(.1)
