@@ -71,6 +71,8 @@ To use the optional Kaggle controls, create a local `.playtrace.json` with `{"ow
 
 When the lab waits for the model, `GGA_STARTUP` reports elapsed wait time and the most recent checkpoint shard count every minute. A missing count appears as `unknown`. A completed shard count can still precede warmup.
 
+Use `./gga remote --progress` to check the version in the local receipt. The command samples the log for up to six seconds and shows the last startup marker and number of results seen. For a previous stage, use `./gga remote --progress --build BUILD_ID --stage blind`. Missing or partial logs can undercount games. Use `./gga fetch` to verify the batch.
+
 For unattended work, run `./gga fetch --wait 50` after launch to poll the recorded version for up to 50 minutes. The local process can stop at any time without cancelling the Kaggle job. Repeat the command later to resume. A completed fetch compares the saved source and inputs, verifies every episode, then records the stage. A failed run or an invalid archive stays in the private diagnostics directory and cannot pass a gate. The command never relaunches a job.
 
 ## Decide whether to advance

@@ -150,3 +150,106 @@ class Batch(unittest.TestCase):
         check(.3)
         with self.assertRaisesRegex(ValueError, 'latency mismatch'):
             check(.1)
+
+
+class Progress(unittest.TestCase):
+    def setUp(self):
+        from . import progress
+        self.progress = progress
+        self.ref = 'user/example/12'
+        self.build = 'ab' * 10
+        self.jobs = [dict(game='example', variant=v) for v in ('base', 'new')]
+        self.lines = ['SGLang pid 100', 'GGA_STARTUP wait_s=60 shards=3/5',
+                      'Flash-Next ready at notebook 118s', f'GGA_TRIAL {self.build} screen',
+                      'GGA_STEP example base 0.2 0 {}', 'GGA_RESULT example base 10 True {}',
+                      'GGA_STEP example new 1.6 5 {}']
+        self.api = Mock(spec=['kernels_logs', 'kernels_logs_stream'])
+
+    def check(self, state='RUNNING', seconds=1):
+        return self.progress.sample(self.api, self.ref, state, self.build, 'screen', self.jobs, seconds)
+
+    def stream(self, lines):
+        self.api.kernels_logs_stream.return_value = (dict(data=x) for x in lines)
+
+    def test_redacted_progress(self):
+        self.stream(['private text'] + self.lines + ['type a secret here'])
+        self.assertEqual(self.check(), dict(ready_s=118, last_marker='step', shards='3/5', wait_s=60,
+                                            observed_results=1, expected=2, game_time_s=1.6))
+        self.api.kernels_logs_stream.assert_called_once_with(self.ref)
+        self.api.kernels_logs.assert_not_called()
+
+    def test_finished(self):
+        import json
+        rows = self.lines + ['GGA_RESULT example new 30 True']
+        self.api.kernels_logs.return_value = json.dumps([dict(data='\n'.join(rows))])
+        finished = self.check('COMPLETE')
+        self.assertEqual(finished['observed_results'], 2)
+        self.assertNotIn('game_time_s', finished)
+        self.api.kernels_logs.assert_called_once_with(self.ref)
+        self.api.kernels_logs_stream.assert_not_called()
+        self.api.kernels_logs.return_value = json.dumps([
+            dict(data='Loading checkpoint shards: 50% | 2/4 [00:10]\rRuntimeError: Model startup timed out')])
+        timeout = self.check('ERROR')
+        self.assertEqual((timeout['last_marker'], timeout['shards']), ('startup_timeout', '2/4'))
+
+    def test_reject_mixed_or_partial(self):
+        self.stream(self.lines + [self.lines[3]])
+        self.assertEqual(self.check(), {'last_marker': 'unexpected_trial'})
+        self.stream([self.lines[3].replace('screen', 'blind')])
+        self.assertEqual(self.check(), {'last_marker': 'unexpected_trial'})
+        self.stream([self.lines[3], self.lines[-1]])
+        self.assertEqual(self.check()['last_marker'], 'incomplete_log')
+        self.stream(['GGA_RESULT example new 2 True', 'GGA_STARTUP wait_s=60 shards=5/2'])
+        self.assertEqual(self.check(), dict(observed_results=0, expected=2, last_marker='loading', wait_s=60))
+
+    def test_absent_or_failed_log(self):
+        self.assertEqual(self.check('QUEUED'), {'last_marker': None})
+        self.api.kernels_logs_stream.assert_not_called()
+        self.api.kernels_logs.assert_not_called()
+        self.api.kernels_logs.return_value = 'invalid'
+        self.assertEqual(self.check('ERROR'), {'log_unavailable': True})
+        self.api.kernels_logs_stream.side_effect = OSError('private detail')
+        self.assertEqual(self.check(), {'log_unavailable': True})
+
+    def test_blocked_stream_releases_alarm(self):
+        import signal
+        import time
+        old = signal.getsignal(signal.SIGALRM)
+        def blocked():
+            yield dict(data=self.lines[0])
+            time.sleep(1)
+        self.api.kernels_logs_stream.return_value = blocked()
+        result = self.check(seconds=.05)
+        self.assertEqual(result['last_marker'], 'server_launched')
+        self.assertEqual(signal.getsignal(signal.SIGALRM), old)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0., 0.))
+        with patch('signal.getitimer', return_value=(1., 0.)):
+            self.assertEqual(self.check(), {'log_unavailable': True})
+
+    def test_receipt_pins_status_and_stream(self):
+        args = SimpleNamespace(action='remote', progress=True, build=None, stage=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/self.build
+            stage = root/'screen'
+            stage.mkdir(parents=True)
+            path = stage/'receipt.json'
+            rec = dict(lab=build.LAB, stage='screen', build=self.build, version=12)
+            panel = SimpleNamespace(PHASES=['screen1', 'blind1'], schedule=lambda s: self.jobs)
+            api = Mock(spec=['kernels_status', 'kernels_logs_stream'])
+            api.kernels_status.return_value = SimpleNamespace(status='RUNNING')
+            api.kernels_logs_stream.return_value = iter([dict(data=self.lines[0])])
+            with patch.object(flow, 'current', return_value=(root, 'screen', panel, None)), \
+                    patch.object(cloud, 'client', return_value=api), patch.object(cloud, 'LAB_ID', 1):
+                with self.assertRaisesRegex(ValueError, 'No receipt'):
+                    flow.monitor(args, 0)
+                path.write_bytes(build.encoded(dict(rec, stage='blind')))
+                with self.assertRaisesRegex(ValueError, 'receipt'):
+                    flow.monitor(args, 0)
+                api.kernels_status.assert_not_called()
+                path.write_bytes(build.encoded(rec))
+                res = flow.monitor(args, 0)
+                self.assertEqual(res['log']['expected'], 2)
+                self.assertEqual(res['ref'], build.LAB + '/12')
+                api.kernels_status.assert_called_once_with(res['ref'])
+                api.kernels_logs_stream.assert_called_once_with(res['ref'])
+                self.assertEqual(list(stage.iterdir()), [path])
