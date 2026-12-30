@@ -25,11 +25,13 @@ def lookup(call, *args, **kwargs):
             time.sleep(delay)
 
 
-def _session_status(api, name):
+def _kernel_read(api, method, name, *args, **kwargs):
+    require(method in ('kernels_status', 'kernels_output', 'kernels_logs'), 'Expected a read-only operation')
+    call = getattr(api, method)
     denied = f"Cannot access kernel '{name}' (Permission 'kernels.get' was denied)."
     for delay in (2, 6, None):
         try:
-            return lookup(api.kernels_status, name)
+            return lookup(call, name, *args, **kwargs)
         except ValueError as exc:
             if delay is None or not str(exc).startswith(denied):
                 raise
@@ -37,7 +39,7 @@ def _session_status(api, name):
 
 
 def status(api, name):
-    return str(_session_status(api, name).status).split('.')[-1]
+    return str(_kernel_read(api, 'kernels_status', name).status).split('.')[-1]
 
 
 def verify_target(api, cfg):
@@ -137,7 +139,7 @@ def pending_status(root, stage):
 
 def download(api, ref, tmp, root, stage):
     pattern = rf'^gga-playtrace/{root.name}/{stage}[0-9]+[.]zip$'
-    lookup(api.kernels_output, ref, str(tmp), file_pattern=pattern, quiet=True, force=True, page_size=100)
+    _kernel_read(api, 'kernels_output', ref, str(tmp), file_pattern=pattern, quiet=True, force=True, page_size=100)
     return {p.stem: p.read_bytes() for p in (tmp / 'gga-playtrace' / root.name).glob('*.zip')}
 
 
@@ -167,7 +169,7 @@ def fetch(root, stage, panel):
                 'Verified archives changed')
         return review(root, panel)
     api = client()
-    result = _session_status(api, ref)
+    result = _kernel_read(api, 'kernels_status', ref)
     state = str(result.status).split('.')[-1]
     if state not in ('COMPLETE', 'ERROR', 'CANCEL_ACKNOWLEDGED'):
         return dict(ref=ref, state=state)
@@ -175,7 +177,7 @@ def fetch(root, stage, panel):
         reason = str(getattr(result, 'failure_message', '') or state)
         blobs, logs = {}, ''
         try:
-            logs = lookup(api.kernels_logs, ref)
+            logs = _kernel_read(api, 'kernels_logs', ref)
         except (OSError, ValueError) as err:
             reason += ' | logs unavailable: ' + type(err).__name__
         try:
