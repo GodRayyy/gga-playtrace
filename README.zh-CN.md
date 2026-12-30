@@ -43,6 +43,21 @@ python -m pip install -r requirements.txt
 | [resume-clicks](https://github.com/GodRayyy/gga-playtrace/tree/experiment/resume-clicks) | 在简单点击任务中，连续完成两次独占规划动作后恢复快速决策 | 等待耗时、有限步数谜题中的误操作 |
 | [pointer-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/pointer-lead) | 快速决策有延迟时，依据最近四帧的运动方向修正鼠标瞄准位置 | 目标停下、转向或选点偏差时的误判 |
 | [check-handoff](https://github.com/GodRayyy/gga-playtrace/tree/experiment/check-handoff) | 规划期间若快速决策已发出多个动作，在首次接管前复核鼠标目标 | 目标过期、画面轻微平移和误撤销的有效动作 |
+| [click-echo](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-echo) | 在快速决策画面标出最近一次已确认的点击 | 标记遮挡小目标或在切换场景后残留 |
+| [action-contract](https://github.com/GodRayyy/gga-playtrace/tree/experiment/action-contract) | 让规划器给出适用和停止动作的条件 | 提示在执行前失效的频率 |
+| [grounded-turns](https://github.com/GodRayyy/gga-playtrace/tree/experiment/grounded-turns) | 短规划先指出目标再给一次操作 | 完成的有效动作数及转回完整规划的原因 |
+| [action-frames](https://github.com/GodRayyy/gga-playtrace/tree/experiment/action-frames) | 规划器按回执对齐早先画面和操作 | 最新输入的效果是否已经出现在画面中 |
+| [compact-actor](https://github.com/GodRayyy/gga-playtrace/tree/experiment/compact-actor) | 快速决策较慢时暂时缩小后续图像 | 响应时间和漏看的细节 |
+| [stay-in-game](https://github.com/GodRayyy/gga-playtrace/tree/experiment/stay-in-game) | 限制未列明的焦点切换和疑似外链点击 | 页面重载及误拦的有效输入 |
+| [decision-clock](https://github.com/GodRayyy/gga-playtrace/tree/experiment/decision-clock) | 向规划器报告本局近期操作和规划耗时 | 模式选择和等待时间 |
+| [cue-history](https://github.com/GodRayyy/gga-playtrace/tree/experiment/cue-history) | 提取相邻决策间出现的短暂局部闪烁 | 线索顺序及无关动画造成的误报 |
+| [retry-notes](https://github.com/GodRayyy/gga-playtrace/tree/experiment/retry-notes) | 同一游戏重启后保留少量失败经验 | 经验的复用、撤销和跨局清理 |
+| [planner-detail](https://github.com/GodRayyy/gga-playtrace/tree/experiment/planner-detail) | 鼠标操作时保留规划器最新图像的细节 | 定位准确率和输入处理时间 |
+| [direct-play](https://github.com/GodRayyy/gga-playtrace/tree/experiment/direct-play) | 直接操作时限制通用开局程序再次接管 | 错误触发的开局动作和仍需帮助的菜单 |
+| [alternating-review](https://github.com/GodRayyy/gga-playtrace/tree/experiment/alternating-review) | 稳定操作时在完整规划间穿插一次快速规划 | 回复完整性、回退次数和下一步动作耗时 |
+| [click-pair](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-pair) | 在离散点击任务中对照两次点击生效时的图像 | 回执时间、裁切边界和额外图像的开销 |
+
+含[并发预热](https://github.com/GodRayyy/gga-playtrace/commit/fd48770a79a3f20213aea2ef670434c08b0d105e)的分支在私有评测首局计时前，分别向快速决策器和规划器发送一张合成图。日志中的 `GGA_PREFLIGHT` 记录耗时。按同一评测环境比较，检查去掉首对后分差是否反向。预热仅用于实验。
 
 另有一个[样例移动规划实验](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon)。如果轨迹先模拟正在执行的动作，就要等新指令生效后再比较各方向的位置。在该分支运行 `python -m unittest workbench.test_guidance` 即可检查。这个示例独立于 GPU 评测。
 
@@ -67,13 +82,17 @@ kaggle auth login
 
 实验室等待模型时，每分钟在日志中输出一次 `GGA_STARTUP`，显示已等待的秒数和最近一次报告的模型分片数。无法读取进度时显示 `unknown`。分片加载完成后还需要预热。
 
-私有评测先等模型 60 分钟。若分片已完成至少三分之二，且最近十分钟仍有进展，可每次延长十分钟，最多累计等 100 分钟。延长期间会消耗 GPU 配额。进度缺失、停滞或服务重启时不再延长。比赛入口沿用原来的启动设置。
+私有评测在等待模型 12 分钟时检查一次读取速度。模型至少有 30 个分片、完成度不超过 20%、近六分钟推进不超过总量的 10%，且最近 100 秒内记录的进度相差不超过一个分片时，实验会以 `slow_read` 结束，避免继续消耗 GPU 配额。近期采样不连续、分片计数回退或服务已重启时跳过这次检查。此时尚未开始游戏，不能计分，也不会自动发起新任务。
+
+其他情况下先等模型 60 分钟。若分片已完成至少三分之二，且最近十分钟仍有进展，可每次延长十分钟，最多累计等 100 分钟。延长期间会消耗 GPU 配额。进度缺失、停滞或服务重启时不再延长。比赛入口沿用原来的启动设置。
 
 用 `./gga remote --progress` 按本地回执查询具体版本，读取日志最多六秒，显示启动进度与日志中已出现的局数。可用 `./gga remote --progress --build BUILD_ID --stage blind` 查询较早的阶段。日志可能不完整，核验结果请用 `./gga fetch`。
 
 如果后台请求缺少回执，`./gga status` 会标记 `request_unconfirmed`。这时 `./gga remote --progress` 会只读比对远端私有笔记本的最新版本与本地记录的代码和配置。即使两者相同，也可能是先前的快存，请先核对版本历史。检查会保留请求记录，继续阻止重复启动。
 
 启动任务后，可用 `./gga fetch --wait 50` 在本机限时等待 50 分钟，按版本号自动取回结果。关闭本机进程不会取消云端任务，之后可以再次执行取回命令。归档前会核对该版本的代码、输入、逐局记录和评分规则。任务失败或数据异常时，诊断文件留在本机，不计入成绩，也不会自动重发任务。
+
+等待期间，如果此前已确认该批次在排队或运行，而 Kaggle 暂时拒绝读取同一版本的状态，命令会在剩余时间允许时再尝试最多两轮，每轮间隔 45 秒。首次查询仍无法确认权限、回执变更或结果校验失败时会停止。重试仅查询状态。
 
 ## 从初筛到长局
 

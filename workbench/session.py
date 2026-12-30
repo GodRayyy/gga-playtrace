@@ -52,9 +52,27 @@ def _wait_with_progress(deadline, started, history):
         print('GGA_STARTUP', f'limit_s={4200 + extra * 600}', flush=True)
 
 
+def _slow_start(history, now, current):
+    if not current or not 720 <= now < 780:
+        return False
+    samples = [(t, s) for t, s in history if 0 <= now - t <= 390]
+    if len(samples) < 6 or now - samples[0][0] < 340 or any(not s for _, s in samples):
+        return False
+    samples.append((now, current))
+    if any(not 0 <= b - a <= 85 for (a, _), (b, _) in zip(samples, samples[1:])):
+        return False
+    counts = [tuple(map(int, s.split('/'))) for _, s in samples]
+    done, total = counts[-1]
+    return (total >= 30 and done * 5 <= total and all(n == total for _, n in counts)
+            and all(a <= b for (a, _), (b, _) in zip(counts, counts[1:]))
+            and all(done - a <= 1 for (t, _), (a, _) in zip(samples, counts) if now - t <= 100)
+            and (done - counts[0][0]) * 10 <= total)
+
+
 def _await_backend():
     import threading
-    deadline = time.time() - NOTEBOOK_START_TIME + 3600
+    elapsed = time.time() - NOTEBOOK_START_TIME
+    deadline = elapsed + 3600
     stop = threading.Event()
     started, history = time.monotonic(), []
     monitor = threading.Thread(target=_report_startup, args=(stop, started, time.monotonic, history), daemon=True)
@@ -63,6 +81,13 @@ def _await_backend():
     except RuntimeError:
         return MANAGER.wait_until(deadline)
     try:
+        if MANAGER.wait_until(elapsed + 720):
+            return True
+        now = int(time.monotonic() - started)
+        current = _progress_shards(globals().get('LOG'))
+        if not getattr(MANAGER, 'relaunches', 0) and _slow_start(history[:], now, current):
+            print('GGA_STARTUP slow_read', f'wait_s={now}', 'shards=' + current, flush=True)
+            raise RuntimeError('Model startup timed out after sustained slow shard reads')
         return _wait_with_progress(deadline, started, history)
     finally:
         stop.set()
@@ -83,6 +108,34 @@ def ensure_backend():
     raise RuntimeError('Model unavailable or coach still busy')
 
 
+def _prime_requests():
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic
+    from PIL import Image
+
+    def send(client, system, planning):
+        image = Image.new('RGB', (1024, 640), (42, 53, 73) if planning else (34, 47, 60))
+        parts = [{'type': 'image_url', 'image_url': {'url': client._data_url(image)}},
+                 {'type': 'text', 'text': 'Synthetic test. Reply OK.'}]
+        opts = {'enable_thinking': planning}
+        if planning:
+            opts['preserve_thinking'] = True
+        body = dict(model=client.model, temperature=0., top_p=1., top_k=1, max_tokens=32,
+                    messages=[dict(role='system', content=system), dict(role='user', content=parts)],
+                    skip_special_tokens=True, chat_template_kwargs=opts)
+        if not planning:
+            body['stop'] = ['\n']
+        _, usage = client._post_full(body, 90)
+        return int(usage.get('prompt_tokens') or 0)
+
+    start = monotonic()
+    with ThreadPoolExecutor(1) as pool:
+        plan = pool.submit(send, BACKGROUND_COACH.client, SYSTEM_PLAN, True)
+        actor = send(MANAGER.backend, SYSTEM_ACT, False)
+        coach = plan.result()
+    print('GGA_PREFLIGHT', f'seconds={monotonic() - start:.3f}', f'actor={actor}', f'coach={coach}', flush=True)
+
+
 def start_session(key, cells):
     ns = globals()
     if '_gga_session' not in ns:
@@ -95,6 +148,9 @@ def start_session(key, cells):
     if ns['_gga_session'] != key:
         raise RuntimeError('Restart this kernel to load the new runtime')
     ensure_backend()
+    if ns.get('_gga_primed') != (key, MANAGER.relaunches):
+        _prime_requests()
+        ns['_gga_primed'] = key, MANAGER.relaunches
     print('GGA_READY', key)
 
 

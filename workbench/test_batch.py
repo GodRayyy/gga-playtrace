@@ -182,12 +182,71 @@ class Batch(unittest.TestCase):
         self.assertEqual([c.args for c in self.api.kernels_logs.call_args_list], [(ref,), (ref,)])
         attempts = self.api.kernels_output.call_args_list
         self.assertEqual(len(attempts), 2)
-        self.assertEqual(attempts[0], attempts[1])
+        self.assertEqual(attempts[0].args[0], attempts[1].args[0])
+        self.assertEqual(attempts[0].kwargs, attempts[1].kwargs)
+        self.assertNotEqual(attempts[0].args[1], attempts[1].args[1])
         folder = Path(result['diagnostic'])
         self.assertEqual(next(folder.glob('*.log')).read_text(), 'verified example log')
         self.assertEqual(len(list(folder.glob('*.zip'))), 2)
         self.assertFalse((self.folder / 'verified.json').exists())
         self.assertFalse(list(self.root.glob('*.zip')))
+
+    def signed_error(self, status=403, url='https://www.kaggleusercontent.com/kf/1/hidden/file.zip'):
+        from requests import HTTPError, Response
+        response = Response()
+        response.status_code, response.url = status, url
+        return HTTPError(f'{status} download failed for url: {url}', response=response)
+
+    def test_output_refresh_discards_partial_download(self):
+        def download(ref, dest, **kwargs):
+            if self.api.kernels_output.call_count == 1:
+                self.files = dict(screen1=b'partial')
+                self.output(ref, dest, **kwargs)
+                (Path(dest) / 'failed.log').write_text('old')
+                raise self.signed_error()
+            self.files = dict(screen2=b'final')
+            self.output(ref, dest, **kwargs)
+            (Path(dest) / 'good.log').write_text('new')
+        self.api.kernels_output.side_effect = download
+        ref = build.LAB + '/9'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cloud.time, 'sleep') as wait:
+            blobs = cloud.download(self.api, ref, Path(tmp), self.root, 'screen')
+            self.assertEqual(blobs, dict(screen2=b'final'))
+            self.assertEqual([p.name for p in Path(tmp).glob('*.log')], ['good.log'])
+            wait.assert_called_once_with(2)
+        attempts = self.api.kernels_output.call_args_list
+        self.assertEqual([c.args[0] for c in attempts], [ref, ref])
+        self.assertEqual(attempts[0].kwargs, attempts[1].kwargs)
+        self.assertFalse((self.folder / 'verified.json').exists())
+
+    def test_output_refresh_stops_on_permanent_error(self):
+        from requests import HTTPError
+        with patch.object(cloud.time, 'sleep') as wait:
+            self.api.kernels_output.side_effect = self.signed_error()
+            with self.assertRaises(HTTPError):
+                self.fetch()
+            self.assertEqual(self.api.kernels_output.call_count, 3)
+            self.assertEqual([c.args for c in wait.call_args_list], [(2,), (6,)])
+            wait.reset_mock()
+            for error in (self.signed_error(404), self.signed_error(url='https://api.kaggle.com/v1'),
+                          self.signed_error(url='https://www.kaggleusercontent.com.example.org/kf/1/hidden')):
+                self.api.kernels_output.reset_mock()
+                self.api.kernels_output.side_effect = error
+                with self.assertRaises(HTTPError):
+                    self.fetch()
+                self.api.kernels_output.assert_called_once()
+            self.api.kernels_status.side_effect = self.signed_error()
+            with self.assertRaises(HTTPError):
+                self.fetch()
+            wait.assert_not_called()
+        self.assertFalse(list(self.root.glob('*.zip')))
+        self.assertFalse((self.folder / 'verified.json').exists())
+
+    def test_cli_omits_signed_urls_and_paths(self):
+        self.assertEqual(flow.error_text(self.signed_error()), '403 download failed for url: [URL omitted]')
+        self.assertEqual(flow.error_text(OSError('url: /kf/123/hidden.zip timed out')),
+                         'url: [URL omitted] timed out')
+        self.assertEqual(flow.error_text(ValueError('Invalid version')), 'Invalid version')
 
     def test_exhausted_log_denial_still_saves_output(self):
         ref = build.LAB + '/9'
@@ -254,6 +313,76 @@ class Batch(unittest.TestCase):
             self.assertEqual(flow.monitor(args, 120), {'eligible': False})
             handle.assert_called_once_with(args)
             sleep.assert_called_once_with(1.)
+
+    def monitor_fetch(self, events, seconds=600):
+        args = SimpleNamespace(action='fetch', build=self.root.name, stage='screen')
+        with patch.object(flow, 'main', side_effect=events), patch.object(flow, 'RUNS', self.root.parent):
+            return flow.monitor(args, seconds)
+
+    def test_wait_recovers_after_confirmed_batch_becomes_unavailable(self):
+        ref = build.LAB + '/9'
+        running = dict(ref=ref, state='RUNNING')
+        denied = cloud.StatusUnavailable(ref, 'denied')
+        done = dict(eligible=False)
+        with patch.object(flow.time, 'sleep') as sleep, contextlib.redirect_stderr(io.StringIO()) as errors:
+            sequence = [running, denied, denied, running, denied, done]
+            self.assertEqual(self.monitor_fetch(sequence), done)
+            self.assertEqual([c.args for c in sleep.call_args_list], [(45,)] * 5)
+            self.assertEqual(errors.getvalue().count('status unavailable'), 3)
+            self.assertNotIn('denied', errors.getvalue())
+
+    def test_wait_requires_previous_success_and_unchanged_receipt(self):
+        ref = build.LAB + '/9'
+        active = dict(ref=ref, state='QUEUED')
+        denied = cloud.StatusUnavailable(ref, 'denied')
+        with patch.object(flow.time, 'sleep') as sleep, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(cloud.StatusUnavailable):
+                self.monitor_fetch([denied])
+            sleep.assert_not_called()
+            for error in (cloud.StatusUnavailable(build.LAB + '/10', 'other'), ValueError('unrelated')):
+                with self.assertRaisesRegex(ValueError, str(error)):
+                    self.monitor_fetch([active, error])
+            receipt = self.folder / 'receipt.json'
+            receipt.write_bytes(build.encoded(dict(build.read(receipt), version=10)))
+            with self.assertRaisesRegex(ValueError, 'receipt changed'):
+                self.monitor_fetch([active])
+
+    def test_wait_limits_misses_and_obeys_deadline(self):
+        ref = build.LAB + '/9'
+        active = dict(ref=ref, state='RUNNING')
+        denied = cloud.StatusUnavailable(ref, 'denied')
+        with patch.object(flow.time, 'sleep') as sleep, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(cloud.StatusUnavailable):
+                self.monitor_fetch([active, denied, denied, denied])
+            self.assertEqual(sleep.call_count, 3)
+            for times, calls in (([0., 0., 50.], 1), ([0., 0., 40., 91.], 2)):
+                sleep.reset_mock()
+                with patch.object(flow.time, 'monotonic', side_effect=times):
+                    with self.assertRaises(cloud.StatusUnavailable):
+                        self.monitor_fetch([active, denied], 90)
+                self.assertEqual(sleep.call_count, calls)
+
+    def test_confirmed_fetch_only_retries_status_reads_outside_lock(self):
+        ref = build.LAB + '/9'
+        denied = ValueError(f"Cannot access kernel '{ref}' (Permission 'kernels.get' was denied).")
+        self.api.kernels_status.side_effect = [SimpleNamespace(status='RUNNING'), denied, denied, denied,
+                                               SimpleNamespace(status='COMPLETE')]
+        args = SimpleNamespace(action='fetch', build=self.root.name, stage='screen')
+        report = dict(eligible=False, archives={k: build.sha(v) for k, v in self.files.items()})
+        def check_lock(delay):
+            if delay == 45:
+                with (self.root.parent / '.lock').open('a') as lock:
+                    flow.fcntl.flock(lock, flow.fcntl.LOCK_EX | flow.fcntl.LOCK_NB)
+        with patch.object(flow, 'RUNS', self.root.parent), patch.object(flow, 'main', side_effect=lambda *_: self.fetch()), \
+                patch.object(flow.time, 'sleep', side_effect=check_lock) as sleep, contextlib.redirect_stderr(io.StringIO()), \
+                patch('workbench.evidence.checked'), patch('workbench.evidence.review', return_value=report):
+            self.assertEqual(flow.monitor(args, 180), report)
+        self.assertEqual(build.read(self.folder / 'verified.json')['archives'], report['archives'])
+        self.assertEqual([c.args for c in sleep.call_args_list], [(45,), (2,), (6,), (45,)])
+        self.assertEqual([c.args for c in self.api.kernels_status.call_args_list], [(ref,)] * 5)
+        self.api.kernels_pull.assert_called_once()
+        self.api.kernels_output.assert_called_once()
+        self.assertFalse((self.folder / 'requested.json').exists())
 
     def test_contended_fetch_honours_deadline(self):
         with patch.object(flow.fcntl, 'flock', side_effect=BlockingIOError), \
@@ -332,6 +461,14 @@ class Progress(unittest.TestCase):
         result = self.check()
         self.assertEqual((result['limit_s'], result['shards'], result['last_marker']), (4200, '3/5', 'loading'))
 
+    def test_slow_load_marker(self):
+        self.stream(['GGA_STARTUP slow_read wait_s=721 shards=5/38',
+                     'RuntimeError: Model startup timed out after sustained slow shard reads'])
+        self.assertEqual(self.check(), dict(expected=2, observed_results=0, slow_read=True,
+                                            wait_s=721, shards='5/38', last_marker='startup_timeout'))
+        self.stream(['GGA_STARTUP slow_read wait_s=721 shards=7/2'])
+        self.assertNotIn('slow_read', self.check())
+
     def test_finished(self):
         rows = self.lines + ['GGA_RESULT example new 30 True']
         self.api.kernels_logs.return_value = json.dumps([dict(data='\n'.join(rows))])
@@ -362,6 +499,22 @@ class Progress(unittest.TestCase):
         self.api.kernels_logs.return_value = 'invalid'
         self.assertEqual(self.check('ERROR'), {'log_unavailable': True})
         self.api.kernels_logs_stream.side_effect = OSError('private detail')
+        self.assertEqual(self.check(), {'log_unavailable': True})
+
+    def test_empty_logs_leave_count_unknown(self):
+        for rows in ([], ['not a progress marker'], ['GGA_RESULT example base 10 True']):
+            self.stream(rows)
+            self.assertEqual(self.check(), {'log_unavailable': True})
+        self.api.kernels_logs.return_value = '[]'
+        self.assertEqual(self.check('COMPLETE'), {'log_unavailable': True})
+        self.stream(self.lines[:4])
+        self.assertEqual(self.check()['observed_results'], 0)
+
+    def test_timeout_without_marker_leaves_count_unknown(self):
+        def timed_out():
+            yield {'data': 'notice'}
+            raise self.progress.EndOfSample()
+        self.api.kernels_logs_stream.return_value = timed_out()
         self.assertEqual(self.check(), {'log_unavailable': True})
 
     def test_blocked_stream_releases_alarm(self):
