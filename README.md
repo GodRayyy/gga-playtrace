@@ -28,6 +28,20 @@ python -m pip install -r requirements.txt
 
 The default regression suite uses 14 synthetic cases. It checks action behavior with a stubbed model. Historical replays and integration tests requiring external inputs are skipped when those inputs are absent. To open the demo locally, use a Jupyter editor with this Python environment, or install JupyterLab.
 
+## Compare one policy change
+
+Each branch below starts from the V6.2 baseline. Select one before preparing a lab. For example, run `git switch experiment/temporal-actor`, then `./gga check` and `./gga test`. The builder uses only `workbench/src/strategy.py` for the candidate on these branches. On `main`, it retains the original V6.6.2 experiment.
+
+| Branch | What changes | What to check |
+| --- | --- | --- |
+| [temporal-actor](https://github.com/GodRayyy/gga-playtrace/tree/experiment/temporal-actor) | Give the fast actor a recent different frame alongside the current image | Accuracy and decision latency |
+| [paced-turns](https://github.com/GodRayyy/gga-playtrace/tree/experiment/paced-turns) | Let the actor try a few mouse actions while the planner is busy | Idle time and stale advice |
+| [transition-memory](https://github.com/GodRayyy/gga-playtrace/tree/experiment/transition-memory) | Recall how previous inputs changed similar screens | Unproductive loops and mistaken matches |
+| [visual-landmarks](https://github.com/GodRayyy/gga-playtrace/tree/experiment/visual-landmarks) | Find planner-selected objects in later frames | Misses after movement and false matches after disappearance |
+| [finish-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/finish-inputs) | Use the live input schedule and inference time to protect pending taps, clicks and drags | Interrupted gestures and extra delay |
+
+The local checks cover code paths and synthetic cases. Use paired runs to measure gameplay. Two useful references are [Goodpjw2008’s repeated leaderboard experiments](https://www.kaggle.com/code/goodpjw2008/gga-many-versions-no-clear-gain) and [the official action timing contract](https://www.kaggle.com/competitions/generalist-gaming-agent/data). These branches contain independent implementations. Their names describe experiments and make no claim about leaderboard scores.
+
 ## Build the GPU lab
 
 Join the competition, accept the [rules](https://www.kaggle.com/competitions/generalist-gaming-agent/rules), and check access to the models and datasets in [inputs.json](runtime/inputs.json). Review the upstream code before executing the generated notebook.

@@ -24,6 +24,20 @@ python -m pip install -r requirements.txt
 
 默认运行 14 个合成场景，无需联网、显卡或比赛账号。缺少上游代码和历史记录时，依赖它们的测试会跳过。回归检查覆盖召回、导航键和链接，不会推理模型或预测公开榜成绩。
 
+## 一次只改一个因素
+
+以下分支都从 V6.2 出发。准备评测前先选择一个分支，例如执行 `git switch experiment/temporal-actor`，再运行 `./gga check` 和 `./gga test`。实验分支的候选策略只读取 `workbench/src/strategy.py`，主分支保留 V6.6.2 实验。
+
+| 分支 | 改动 | 需核对的风险 |
+| --- | --- | --- |
+| [temporal-actor](https://github.com/GodRayyy/gga-playtrace/tree/experiment/temporal-actor) | 快速决策时同时查看当前画面和近期不同的一帧 | 判断是否更准，响应是否变慢 |
+| [paced-turns](https://github.com/GodRayyy/gga-playtrace/tree/experiment/paced-turns) | 等待规划时允许补做少量鼠标动作 | 空等时间和过期指令 |
+| [transition-memory](https://github.com/GodRayyy/gga-playtrace/tree/experiment/transition-memory) | 遇到相似画面时回忆上次输入的结果 | 重复操作和相似画面误判 |
+| [visual-landmarks](https://github.com/GodRayyy/gga-playtrace/tree/experiment/visual-landmarks) | 在后续画面中定位规划器圈定的目标 | 目标移动后漏检，消失后误检 |
+| [finish-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/finish-inputs) | 结合正在执行的动作和实际推理时间，保护尚未完成的按键、点击和拖动 | 动作截断与额外延时 |
+
+本地回归检查覆盖程序逻辑和合成样本，游戏表现需要用真实模型做配对实验。可参考 [Goodpjw2008 的多次实测](https://www.kaggle.com/code/goodpjw2008/gga-many-versions-no-clear-gain)和[官方动作时序说明](https://www.kaggle.com/competitions/generalist-gaming-agent/data)。这些实验分支独立实现了各项改动，分支名不代表已取得榜单成绩。
+
 ## 在 Kaggle 上运行
 
 先阅读[比赛规则](https://www.kaggle.com/competitions/generalist-gaming-agent/rules)，确认已经参赛并有权访问[所列输入](runtime/inputs.json)。下载后先审阅上游代码，再执行生成的 Notebook。
