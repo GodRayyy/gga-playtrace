@@ -171,6 +171,58 @@ def gated(grade, pairs_for, kind, rows):
     return stats
 
 
+def _lost_opener(cfg, row, trace, base):
+    if cfg.get('phase') != 'screen1' or cfg.get('variant') != base:
+        return False
+    if row.get('valid') is not False or row.get('reason') != 'missing or unstable reader':
+        return False
+    if any(row.get(k) != v for k, v in cfg.items()) or row.get('coach_policy') != 'upstream':
+        return False
+    if row.get('reloads') != 1 or any(row.get(k, True) for k in (
+            'relaunches', 'observer_failures', 'refusals', 'coach_errors', 'incidents')):
+        return False
+    lost = row.get('reader_lost')
+    if (not isinstance(lost, dict) or lost.get('count') != 1
+            or lost.get('reason') != 'reader returned no state'):
+        return False
+    elapsed, at = row.get('elapsed'), lost.get('at_s')
+    if (type(elapsed) not in (int, float) or not abs(elapsed - cfg['seconds']) <= .050001
+            or type(at) not in (int, float) or not 0 < at <= elapsed):
+        return False
+    drops = [(s['t'], d.get('code')) for s in trace for d in s.get('dropped') or ()]
+    return (len(drops) == 1 and drops[0][1] == 'reload' and 0 <= at - drops[0][0] <= .25
+            and all(s.get('ok') is True and not s.get('refused') for s in trace))
+
+
+def _screen_runner(play, first, base, ready):
+    import json
+    available = True
+
+    def run(cfg, dest):
+        nonlocal available
+        initial, available = available and cfg == first, False
+        folder = dest.parent.parent
+        if (not initial or cfg.get('phase') != 'screen1' or cfg.get('variant') != base
+                or not (folder / 'jobs.json').is_file()
+                or any(p.name != 'jobs.json' for p in folder.rglob('*') if p.is_file())
+                or (folder / 'excluded').exists()):
+            return play(cfg, dest)
+        row = play(cfg, dest)
+        if row.get('valid') is not False or not (dest / 'episode.json').is_file():
+            return row
+        trace = json.loads((dest / 'trace.json').read_bytes())
+        if not _lost_opener(first, row, trace, base):
+            return row
+        excluded = folder / 'excluded'
+        excluded.mkdir()
+        dest.rename(excluded / 'initial')
+        dest.mkdir()
+        print('GGA_RECOVERY screen1 initial', flush=True)
+        ready()
+        return play(cfg, dest)
+    return run
+
+
 def run_trial(key, build, stage, cells):
     if globals().get('_gga_session') != key:
         raise RuntimeError('Run the first cell in this session')
@@ -181,6 +233,9 @@ def run_trial(key, build, stage, cells):
     if ns['BUILD_ID'] != build or ns['ARMS'][ns['BASE']] is not OpeningAgent:
         raise RuntimeError('Baseline or build mismatch')
     print('GGA_TRIAL', build, stage, flush=True)
+    if stage == 'screen':
+        first = next(iter(ns['schedule']('screen1')))
+        ns['play_one'] = _screen_runner(ns['play_one'], first, ns['BASE'], ensure_backend)
     for phase in ns['PHASES']:
         if phase.startswith(stage):
             ensure_backend()
