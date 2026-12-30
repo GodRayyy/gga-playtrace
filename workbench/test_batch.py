@@ -50,6 +50,36 @@ class Batch(unittest.TestCase):
     def fetch(self):
         return cloud.fetch(self.root, 'screen', self.panel)
 
+    def test_transient_status_denial_on_fetch(self):
+        ref = build.LAB + '/9'
+        denied = ValueError(f"Cannot access kernel '{ref}' (Permission 'kernels.get' was denied).")
+        self.api.kernels_status.side_effect = [denied, SimpleNamespace(status='RUNNING')]
+        with patch.object(cloud.time, 'sleep') as wait:
+            self.assertEqual(self.fetch(), dict(ref=ref, state='RUNNING'))
+            wait.assert_called_once_with(2)
+        self.assertEqual([c.args for c in self.api.kernels_status.call_args_list], [(ref,), (ref,)])
+        self.api.kernels_output.assert_not_called()
+        self.api.kernels_pull.assert_not_called()
+        self.assertFalse((self.folder / 'requested.json').exists())
+
+    def test_status_retry_is_bounded_and_specific(self):
+        ref = build.LAB + '/9'
+        denied = ValueError(f"Cannot access kernel '{ref}' (Permission 'kernels.get' was denied). More details.")
+        with patch.object(cloud.time, 'sleep') as wait:
+            self.api.kernels_status.side_effect = denied
+            with self.assertRaisesRegex(ValueError, 'denied'):
+                cloud.status(self.api, ref)
+            self.assertEqual(self.api.kernels_status.call_count, 3)
+            self.assertEqual([c.args for c in wait.call_args_list], [(2,), (6,)])
+            wait.reset_mock()
+            for name, error in [(build.LAB, denied), (ref, ValueError('Invalid version'))]:
+                self.api.kernels_status.reset_mock()
+                self.api.kernels_status.side_effect = error
+                with self.assertRaises(ValueError):
+                    cloud.status(self.api, name)
+                self.api.kernels_status.assert_called_once_with(name)
+            wait.assert_not_called()
+
     def test_failed_run_preserves_diagnostics(self):
         self.api.kernels_status.return_value.status = 'ERROR'
         result = self.fetch()
