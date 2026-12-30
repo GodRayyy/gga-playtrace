@@ -42,6 +42,8 @@ Each branch below starts from the V6.2 baseline. Select one before preparing a l
 | [click-verifier](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-verifier) | Check a proposed click against an enlarged crop when the image has settled | Misplaced corrections and the cost of a second model call |
 | [observe-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/observe-inputs) | Allow a fresh observation after an isolated click or drag before asking the actor for another move | Duplicate commands and the cost of waiting for feedback |
 
+The [movement planning example](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon) is a separate exercise using a sample solver. If a trajectory starts with the action already in flight, compare destinations after the next command has had time to move. Run `python -m unittest workbench.test_guidance` on that branch. This example leaves the GPU benchmark unchanged.
+
 The local checks cover code paths and synthetic cases. Use paired runs to measure gameplay. Two useful references are [Goodpjw2008’s repeated leaderboard experiments](https://www.kaggle.com/code/goodpjw2008/gga-many-versions-no-clear-gain) and [the official action timing contract](https://www.kaggle.com/competitions/generalist-gaming-agent/data). These branches contain independent implementations. Their names describe experiments and make no claim about leaderboard scores. The click verification experiment takes inspiration from [PACE](https://arxiv.org/abs/2612.17984).
 
 ## Build the GPU lab

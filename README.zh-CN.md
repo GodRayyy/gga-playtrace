@@ -38,6 +38,8 @@ python -m pip install -r requirements.txt
 | [click-verifier](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-verifier) | 画面稳定后放大局部，复核一次点击 | 改错目标和额外推理开销 |
 | [observe-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/observe-inputs) | 单次点击或拖动后，等待有机会显示操作结果的画面，再请求下一步 | 重复操作次数和等待反馈的耗时 |
 
+另有一个[样例移动规划实验](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon)。如果轨迹先模拟正在执行的动作，就要等新指令生效后再比较各方向的位置。在该分支运行 `python -m unittest workbench.test_guidance` 即可检查。这个示例独立于 GPU 评测。
+
 本地回归检查覆盖程序逻辑和合成样本，游戏表现需要用真实模型做配对实验。可参考 [Goodpjw2008 的多次实测](https://www.kaggle.com/code/goodpjw2008/gga-many-versions-no-clear-gain)和[官方动作时序说明](https://www.kaggle.com/competitions/generalist-gaming-agent/data)。这些实验分支独立实现了各项改动，分支名不代表已取得榜单成绩。 点击复核借鉴了 [PACE](https://arxiv.org/abs/2612.17984) 的思路。
 
 ## 在 Kaggle 上运行
