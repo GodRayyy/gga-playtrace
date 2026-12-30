@@ -47,6 +47,21 @@ Each branch below starts from the V6.2 baseline. Select one before preparing a l
 | [resume-clicks](https://github.com/GodRayyy/gga-playtrace/tree/experiment/resume-clicks) | Let the fast actor resume after two consecutive planned turns in simple clicking tasks | Recovery after slow decisions and accidental moves in constrained puzzles |
 | [pointer-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/pointer-lead) | Predict the impact point for a delayed mouse action when four recent frames agree on the motion | Misses after stops, reversals and localization errors |
 | [check-handoff](https://github.com/GodRayyy/gga-playtrace/tree/experiment/check-handoff) | Check the first planned mouse target again if the actor kept playing during planning | Stale targets, minor screen shifts and useful commands that were dropped |
+| [click-echo](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-echo) | Mark the last confirmed click on the actor image | Markers that obscure a small target or survive a scene change |
+| [action-contract](https://github.com/GodRayyy/gga-playtrace/tree/experiment/action-contract) | Give the actor a condition for applying or ending a planned action | How often a cue expires before the actor can use it |
+| [grounded-turns](https://github.com/GodRayyy/gga-playtrace/tree/experiment/grounded-turns) | Ask for a target and a single gesture during a short review | Valid moves completed and reasons for returning to the full planner |
+| [action-frames](https://github.com/GodRayyy/gga-playtrace/tree/experiment/action-frames) | Match earlier planner images to confirmed actions | Whether the latest input has appeared on the screen yet |
+| [compact-actor](https://github.com/GodRayyy/gga-playtrace/tree/experiment/compact-actor) | Reduce the size of a few images after a slow actor response | Response latency and missed details |
+| [stay-in-game](https://github.com/GodRayyy/gga-playtrace/tree/experiment/stay-in-game) | Filter undeclared focus changes and likely external links | Reloads and valid inputs accidentally filtered |
+| [decision-clock](https://github.com/GodRayyy/gga-playtrace/tree/experiment/decision-clock) | Report recently observed action and planning times to the planner | Mode selection and time spent waiting |
+| [cue-history](https://github.com/GodRayyy/gga-playtrace/tree/experiment/cue-history) | Recover brief local flashes between decisions | Cue order and false alarms from unrelated animation |
+| [retry-notes](https://github.com/GodRayyy/gga-playtrace/tree/experiment/retry-notes) | Keep a few failure corrections through a restart in the same game | Corrections reused, withdrawn or carried into another game |
+| [planner-detail](https://github.com/GodRayyy/gga-playtrace/tree/experiment/planner-detail) | Keep more pixels in the latest planner image for pointer tasks | Target accuracy and prefill time |
+| [direct-play](https://github.com/GodRayyy/gga-playtrace/tree/experiment/direct-play) | Avoid resuming the generic opening sequence during direct play | Spurious start commands and menus that still need help |
+| [alternating-review](https://github.com/GodRayyy/gga-playtrace/tree/experiment/alternating-review) | Alternate short and full planning requests during stable play | Complete replies, fallbacks and time to the next action |
+| [click-pair](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-pair) | Compare images at consecutive confirmed clicks in discrete pointer tasks | Receipt timing, crop alignment and extra image cost |
+
+For branches with the [paired warmup](https://github.com/GodRayyy/gga-playtrace/commit/fd48770a79a3f20213aea2ef670434c08b0d105e), the private lab sends one synthetic image to the actor and another to the planner before the first timed game. Check the `GGA_PREFLIGHT` line for the elapsed time. Compare timings within the same runtime version and check whether removing the first pair changes the sign of the result. Warmup applies only to the lab.
 
 The [movement planning example](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon) is a separate exercise using a sample solver. If a trajectory starts with the action already in flight, compare destinations after the next command has had time to move. Run `python -m unittest workbench.test_guidance` on that branch. This example leaves the GPU benchmark unchanged.
 
@@ -73,7 +88,9 @@ To use the optional Kaggle controls, create a local `.playtrace.json` with `{"ow
 
 When the lab waits for the model, `GGA_STARTUP` reports elapsed wait time and the most recent checkpoint shard count every minute. A missing count appears as `unknown`. A completed shard count can still precede warmup.
 
-The private lab waits up to 60 minutes for the backend. If at least two thirds of the shards have loaded and the count is still advancing over the last ten minutes, the lab allows another ten minutes at a time, up to 100 minutes total. Extensions use GPU quota. Missing progress, a stalled count or a server restart ends the extension policy. The competition entry keeps its original startup settings.
+After 12 minutes of waiting for the model, the private lab checks once for unusually slow reads. A run with at least 30 shards ends with `slow_read` if the loader has completed at most 20%, advanced by at most 10% of the total in roughly six minutes and gained at most one shard across samples from the last 100 seconds. Gaps in recent telemetry, a decreasing count or a server restart disable this check. No game has started at this point. The lab records no score and does not start another job.
+
+Otherwise the lab waits up to 60 minutes for the backend. If at least two thirds of the shards have loaded and the count is still advancing over the last ten minutes, the lab allows another ten minutes at a time, up to 100 minutes total. Extensions use GPU quota. Missing progress, a stalled count or a server restart ends the extension policy. The competition entry keeps its original startup settings.
 
 Use `./gga remote --progress` to check the version in the local receipt. The command samples the log for up to six seconds and shows the last startup marker and number of results seen. For a previous stage, use `./gga remote --progress --build BUILD_ID --stage blind`. Missing or partial logs can undercount games. Use `./gga fetch` to verify the batch.
 

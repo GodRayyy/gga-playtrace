@@ -182,12 +182,71 @@ class Batch(unittest.TestCase):
         self.assertEqual([c.args for c in self.api.kernels_logs.call_args_list], [(ref,), (ref,)])
         attempts = self.api.kernels_output.call_args_list
         self.assertEqual(len(attempts), 2)
-        self.assertEqual(attempts[0], attempts[1])
+        self.assertEqual(attempts[0].args[0], attempts[1].args[0])
+        self.assertEqual(attempts[0].kwargs, attempts[1].kwargs)
+        self.assertNotEqual(attempts[0].args[1], attempts[1].args[1])
         folder = Path(result['diagnostic'])
         self.assertEqual(next(folder.glob('*.log')).read_text(), 'verified example log')
         self.assertEqual(len(list(folder.glob('*.zip'))), 2)
         self.assertFalse((self.folder / 'verified.json').exists())
         self.assertFalse(list(self.root.glob('*.zip')))
+
+    def signed_error(self, status=403, url='https://www.kaggleusercontent.com/kf/1/hidden/file.zip'):
+        from requests import HTTPError, Response
+        response = Response()
+        response.status_code, response.url = status, url
+        return HTTPError(f'{status} download failed for url: {url}', response=response)
+
+    def test_output_refresh_discards_partial_download(self):
+        def download(ref, dest, **kwargs):
+            if self.api.kernels_output.call_count == 1:
+                self.files = dict(screen1=b'partial')
+                self.output(ref, dest, **kwargs)
+                (Path(dest) / 'failed.log').write_text('old')
+                raise self.signed_error()
+            self.files = dict(screen2=b'final')
+            self.output(ref, dest, **kwargs)
+            (Path(dest) / 'good.log').write_text('new')
+        self.api.kernels_output.side_effect = download
+        ref = build.LAB + '/9'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cloud.time, 'sleep') as wait:
+            blobs = cloud.download(self.api, ref, Path(tmp), self.root, 'screen')
+            self.assertEqual(blobs, dict(screen2=b'final'))
+            self.assertEqual([p.name for p in Path(tmp).glob('*.log')], ['good.log'])
+            wait.assert_called_once_with(2)
+        attempts = self.api.kernels_output.call_args_list
+        self.assertEqual([c.args[0] for c in attempts], [ref, ref])
+        self.assertEqual(attempts[0].kwargs, attempts[1].kwargs)
+        self.assertFalse((self.folder / 'verified.json').exists())
+
+    def test_output_refresh_stops_on_permanent_error(self):
+        from requests import HTTPError
+        with patch.object(cloud.time, 'sleep') as wait:
+            self.api.kernels_output.side_effect = self.signed_error()
+            with self.assertRaises(HTTPError):
+                self.fetch()
+            self.assertEqual(self.api.kernels_output.call_count, 3)
+            self.assertEqual([c.args for c in wait.call_args_list], [(2,), (6,)])
+            wait.reset_mock()
+            for error in (self.signed_error(404), self.signed_error(url='https://api.kaggle.com/v1'),
+                          self.signed_error(url='https://www.kaggleusercontent.com.example.org/kf/1/hidden')):
+                self.api.kernels_output.reset_mock()
+                self.api.kernels_output.side_effect = error
+                with self.assertRaises(HTTPError):
+                    self.fetch()
+                self.api.kernels_output.assert_called_once()
+            self.api.kernels_status.side_effect = self.signed_error()
+            with self.assertRaises(HTTPError):
+                self.fetch()
+            wait.assert_not_called()
+        self.assertFalse(list(self.root.glob('*.zip')))
+        self.assertFalse((self.folder / 'verified.json').exists())
+
+    def test_cli_omits_signed_urls_and_paths(self):
+        self.assertEqual(flow.error_text(self.signed_error()), '403 download failed for url: [URL omitted]')
+        self.assertEqual(flow.error_text(OSError('url: /kf/123/hidden.zip timed out')),
+                         'url: [URL omitted] timed out')
+        self.assertEqual(flow.error_text(ValueError('Invalid version')), 'Invalid version')
 
     def test_exhausted_log_denial_still_saves_output(self):
         ref = build.LAB + '/9'
@@ -332,6 +391,14 @@ class Progress(unittest.TestCase):
         result = self.check()
         self.assertEqual((result['limit_s'], result['shards'], result['last_marker']), (4200, '3/5', 'loading'))
 
+    def test_slow_load_marker(self):
+        self.stream(['GGA_STARTUP slow_read wait_s=721 shards=5/38',
+                     'RuntimeError: Model startup timed out after sustained slow shard reads'])
+        self.assertEqual(self.check(), dict(expected=2, observed_results=0, slow_read=True,
+                                            wait_s=721, shards='5/38', last_marker='startup_timeout'))
+        self.stream(['GGA_STARTUP slow_read wait_s=721 shards=7/2'])
+        self.assertNotIn('slow_read', self.check())
+
     def test_finished(self):
         rows = self.lines + ['GGA_RESULT example new 30 True']
         self.api.kernels_logs.return_value = json.dumps([dict(data='\n'.join(rows))])
@@ -362,6 +429,22 @@ class Progress(unittest.TestCase):
         self.api.kernels_logs.return_value = 'invalid'
         self.assertEqual(self.check('ERROR'), {'log_unavailable': True})
         self.api.kernels_logs_stream.side_effect = OSError('private detail')
+        self.assertEqual(self.check(), {'log_unavailable': True})
+
+    def test_empty_logs_leave_count_unknown(self):
+        for rows in ([], ['not a progress marker'], ['GGA_RESULT example base 10 True']):
+            self.stream(rows)
+            self.assertEqual(self.check(), {'log_unavailable': True})
+        self.api.kernels_logs.return_value = '[]'
+        self.assertEqual(self.check('COMPLETE'), {'log_unavailable': True})
+        self.stream(self.lines[:4])
+        self.assertEqual(self.check()['observed_results'], 0)
+
+    def test_timeout_without_marker_leaves_count_unknown(self):
+        def timed_out():
+            yield {'data': 'notice'}
+            raise self.progress.EndOfSample()
+        self.api.kernels_logs_stream.return_value = timed_out()
         self.assertEqual(self.check(), {'log_unavailable': True})
 
     def test_blocked_stream_releases_alarm(self):
