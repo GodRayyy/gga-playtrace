@@ -43,6 +43,21 @@ python -m pip install -r requirements.txt
 | [resume-clicks](https://github.com/GodRayyy/gga-playtrace/tree/experiment/resume-clicks) | 在简单点击任务中，连续完成两次独占规划动作后恢复快速决策 | 等待耗时、有限步数谜题中的误操作 |
 | [pointer-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/pointer-lead) | 快速决策有延迟时，依据最近四帧的运动方向修正鼠标瞄准位置 | 目标停下、转向或选点偏差时的误判 |
 | [check-handoff](https://github.com/GodRayyy/gga-playtrace/tree/experiment/check-handoff) | 规划期间若快速决策已发出多个动作，在首次接管前复核鼠标目标 | 目标过期、画面轻微平移和误撤销的有效动作 |
+| [click-echo](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-echo) | 在快速决策画面标出最近一次已确认的点击 | 标记遮挡小目标或在切换场景后残留 |
+| [action-contract](https://github.com/GodRayyy/gga-playtrace/tree/experiment/action-contract) | 让规划器给出适用和停止动作的条件 | 提示在执行前失效的频率 |
+| [grounded-turns](https://github.com/GodRayyy/gga-playtrace/tree/experiment/grounded-turns) | 短规划先指出目标再给一次操作 | 完成的有效动作数及转回完整规划的原因 |
+| [action-frames](https://github.com/GodRayyy/gga-playtrace/tree/experiment/action-frames) | 规划器按回执对齐早先画面和操作 | 最新输入的效果是否已经出现在画面中 |
+| [compact-actor](https://github.com/GodRayyy/gga-playtrace/tree/experiment/compact-actor) | 快速决策较慢时暂时缩小后续图像 | 响应时间和漏看的细节 |
+| [stay-in-game](https://github.com/GodRayyy/gga-playtrace/tree/experiment/stay-in-game) | 限制未列明的焦点切换和疑似外链点击 | 页面重载及误拦的有效输入 |
+| [decision-clock](https://github.com/GodRayyy/gga-playtrace/tree/experiment/decision-clock) | 向规划器报告本局近期操作和规划耗时 | 模式选择和等待时间 |
+| [cue-history](https://github.com/GodRayyy/gga-playtrace/tree/experiment/cue-history) | 提取相邻决策间出现的短暂局部闪烁 | 线索顺序及无关动画造成的误报 |
+| [retry-notes](https://github.com/GodRayyy/gga-playtrace/tree/experiment/retry-notes) | 同一游戏重启后保留少量失败经验 | 经验的复用、撤销和跨局清理 |
+| [planner-detail](https://github.com/GodRayyy/gga-playtrace/tree/experiment/planner-detail) | 鼠标操作时保留规划器最新图像的细节 | 定位准确率和输入处理时间 |
+| [direct-play](https://github.com/GodRayyy/gga-playtrace/tree/experiment/direct-play) | 直接操作时限制通用开局程序再次接管 | 错误触发的开局动作和仍需帮助的菜单 |
+| [alternating-review](https://github.com/GodRayyy/gga-playtrace/tree/experiment/alternating-review) | 稳定操作时在完整规划间穿插一次快速规划 | 回复完整性、回退次数和下一步动作耗时 |
+| [click-pair](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-pair) | 在离散点击任务中对照两次点击生效时的图像 | 回执时间、裁切边界和额外图像的开销 |
+
+含[并发预热](https://github.com/GodRayyy/gga-playtrace/commit/fd48770a79a3f20213aea2ef670434c08b0d105e)的分支在私有评测首局计时前，分别向快速决策器和规划器发送一张合成图。日志中的 `GGA_PREFLIGHT` 记录耗时。按同一评测环境比较，检查去掉首对后分差是否反向。预热仅用于实验。
 
 另有一个[样例移动规划实验](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon)。如果轨迹先模拟正在执行的动作，就要等新指令生效后再比较各方向的位置。在该分支运行 `python -m unittest workbench.test_guidance` 即可检查。这个示例独立于 GPU 评测。
 
