@@ -4,11 +4,13 @@ import json
 import re
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
 from . import cloud, upstream
-from .build import (AGENT, LIVE, RUNS, STAGES, assemble, design_module, encoded, immutable,
+from .protocol import reviewed_panel
+from .build import (AGENT, LIVE, RUNS, STAGES, assemble, encoded, immutable,
                     offline, read, render, require, sha, sources)
 from .evidence import attachments, freeze, permit, record, review
 
@@ -24,8 +26,7 @@ def current(path=None):
     info = read(root / 'identity.json')
     require(info['build'] == build and info['version'] == 'wb_' + info['candidate'][:12],
             'Identity mismatch')
-    design = upstream.script('design').replace("TEST='v662'", "TEST=" + repr(info['version']))
-    return root, stage, design_module(design), doc
+    return root, stage, reviewed_panel(doc, info), doc
 
 
 def check(trial):
@@ -88,13 +89,15 @@ def compact(report):
         return report
     summary = {k: report[k] for k in ('build', 'missing', 'eligible')}
     for kind, stats in report['decisions'].items():
-        summary[kind] = {k: stats[k] for k in ('pairs', 'delta', 'ci95', 'pass_gate', 'problems')}
+        summary[kind] = {k: stats[k] for k in ('pairs', 'wins', 'ties', 'losses', 'base_local',
+                      'test_local', 'delta', 'ci95', 'by_seed_round', 'active_pairs', 'pass_gate', 'problems')}
     return summary
 
 
 def main(args):
     if args.action == 'test':
-        subprocess.run([AGENT, '-B', '-m', 'unittest', 'workbench.test_flow', 'workbench.test_offline'], check=True)
+        subprocess.run([AGENT, '-B', '-m', 'unittest', 'workbench.test_flow', 'workbench.test_offline',
+                        'workbench.test_protocol', 'workbench.test_batch'], check=True)
         return dict(tests='passed')
     if args.action == 'check':
         return offline()
@@ -122,7 +125,10 @@ def main(args):
     progress = review(root, panel)
     info = read(root / 'identity.json')
     if args.action == 'status':
+        receipt = (root / stage / 'receipt.json').exists()
         return dict(compact(progress), trial=info['trial'], stage=stage, outputs=len(list(attachments(doc))),
+                    batch=cloud.batch_ref(root, stage) if receipt else None,
+                    verified=(root / stage / 'verified.json').is_file(),
                     current_source=assemble(info['trial'])[0] == info)
     identity, panel, release, payload, result = check(info['trial'])
     require(identity == info and sources(render(info, payload, stage)) == sources(doc),
@@ -153,15 +159,37 @@ def cli():
     batch = modes.add_parser('batch', help='预览私有后台评测')
     batch.add_argument('--run', action='store_true', help='实际启动一次 Kaggle GPU 实验，会消耗配额')
     fetch = modes.add_parser('fetch', help='按已记录的 Kaggle 版本号取回评测结果')
+    fetch.add_argument('--wait', type=int, default=0, metavar='MINUTES', help='在本地限时等待并取回同一批次')
     fetch.add_argument('--build', help='指定之前排队的构建编号')
     fetch.add_argument('--stage', choices=STAGES, default='screen', help='搭配 --build 指定阶段')
     modes.add_parser('freeze', help='全阶段通过后写入本地台账')
     args = parser.parse_args()
     require(__debug__, 'Python assertions required')
     RUNS.mkdir(parents=True, exist_ok=True)
-    with (RUNS / '.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print(json.dumps(main(args), ensure_ascii=False, indent=2))
+    if args.action == 'fetch' and args.wait:
+        require(0 < args.wait <= 720, 'Wait must be 1–720 minutes')
+        if not args.build:
+            root, args.stage, _, _ = current()
+            args.build = root.name
+    result = monitor(args, getattr(args, 'wait', 0) * 60)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def monitor(args, seconds):
+    deadline = time.monotonic() + seconds
+    last = None
+    while True:
+        with (RUNS / '.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = main(args)
+        remaining = deadline - time.monotonic()
+        state = result.get('state')
+        if remaining <= 0 or state not in ('QUEUED', 'RUNNING', 'NEW_SCRIPT', 'CANCEL_REQUESTED'):
+            return result
+        if state != last:
+            print(result['ref'], state, file=sys.stderr, flush=True)
+            last = state
+        time.sleep(min(45, remaining))
 
 
 if __name__ == '__main__':

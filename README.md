@@ -47,6 +47,8 @@ To use the optional Kaggle controls, create a local `.playtrace.json` with `{"ow
 - **Interactive** — Connect a fresh Kaggle Jupyter session. Run both cells once. After editing [the policy](workbench/src), save completed outputs, run `./gga collect`, then `./gga prepare`. Confirm the editor reloaded the new build and run only the second cell. Restart after changing the bootstrap or model.
 - **Batch** — `./gga batch` previews the job. Only `./gga batch --run` starts a new GPU session. It consumes quota. Check `./gga remote` and retrieve the exact version with `./gga fetch`. Use `./gga fetch --build BUILD_ID --stage screen` if the local notebook has moved on.
 
+For unattended work, run `./gga fetch --wait 50` after launch to poll the recorded version for up to 50 minutes. The local process can stop at any time without cancelling the Kaggle job. Repeat the command later to resume. A completed fetch compares the saved source and inputs, verifies every episode, then records the stage. A failed run or an invalid archive stays in the private diagnostics directory and cannot pass a gate. The command never relaunches a job.
+
 ## Decide whether to advance
 
 | Stage | Games | Seeds per game | Seconds per arm | Pairs | Command |

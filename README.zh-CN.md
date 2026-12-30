@@ -41,6 +41,8 @@ kaggle auth login
 - **交互调试**　连接干净的 Kaggle Jupyter 会话，打开 `live/gga-playtrace.ipynb` 并运行两格。完成后先保存再执行 `./gga collect`。每次只改 [workbench/src](workbench/src) 中的一项策略，执行 `./gga prepare` 并确认编辑器已更新，通常只需重跑第二格。启动环境或模型变化后重新初始化。
 - **后台评测**　`./gga batch` 只预览，`./gga batch --run` 才会启动消耗配额的独立任务。`./gga remote` 查状态，`./gga fetch` 按回执取回对应结果。切换候选后也能用 `./gga fetch --build 构建编号 --stage screen` 取回旧任务。
 
+启动任务后，可用 `./gga fetch --wait 50` 在本机限时等待 50 分钟，按版本号自动取回结果。关闭本机进程不会取消云端任务，之后可以再次执行取回命令。归档前会核对该版本的代码、输入、逐局记录和评分规则。任务失败或数据异常时，诊断文件留在本机，不计入成绩，也不会自动重发任务。
+
 ## 从初筛到长局
 
 依次执行 `./gga prepare`、`./gga prepare blind`、`./gga prepare long`。每阶段都要执行、保存和归档，再查看 `./gga status`。三阶段分别有 8、24、12 组对照，每局 90、120、600 秒。后两阶段要求平均归一化增幅至少 0.01，且各轮均值不下降。盲测还要求重采样区间下界为正。这些是实验门槛，反复针对盲测调参会削弱其独立性。

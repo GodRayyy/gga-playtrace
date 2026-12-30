@@ -1,10 +1,11 @@
 import shutil
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
-from .build import LAB, LAB_ID, LIVE, encoded, immutable, read, require, settings, sources
-from .evidence import record
+from .build import LAB, LAB_ID, LIVE, encoded, immutable, read, require, settings, sources, code_hash, sha
+from .evidence import record, review
 
 
 def client():
@@ -50,6 +51,7 @@ def batch(root, stage, doc, execute):
         return dict(intent, dry_run=True)
     api = client()
     verify_target(api, cfg)
+    immutable(folder / 'inputs.json', encoded(cfg))
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copyfile(folder / 'lab.ipynb', Path(tmp) / LIVE.name)
         (Path(tmp) / 'kernel-metadata.json').write_bytes(encoded(cfg))
@@ -64,22 +66,88 @@ def batch(root, stage, doc, execute):
     return receipt
 
 
-def fetch(root, stage, panel):
+def verify_version(api, ref, kernel_id, cfg, clean):
+    with tempfile.TemporaryDirectory() as tmp:
+        lookup(api.kernels_pull, ref, tmp, metadata=True, quiet=True)
+        remote = read(Path(tmp) / 'kernel-metadata.json')
+        require(remote['id'] == LAB and int(remote['id_no']) == kernel_id, 'Wrong notebook')
+        for field in ('is_private', 'enable_gpu', 'enable_internet', 'machine_shape', 'docker_image'):
+            require(remote[field] == cfg[field], 'Check remote setting ' + field)
+        for field in ('dataset_sources', 'kernel_sources', 'model_sources', 'competition_sources'):
+            require(sorted(remote[field]) == sorted(cfg[field]), 'Check inputs ' + field)
+        require(list(sources(read(Path(tmp) / LIVE.name)).items()) == list(sources(clean).items()), 'Remote code mismatch')
+
+
+def batch_ref(root, stage):
     receipt = read(root / stage / 'receipt.json')
     require(receipt['lab'] == LAB and receipt['build'] == root.name and receipt['stage'] == stage,
             'Mismatched batch receipt')
-    ref = LAB + '/' + str(int(receipt['version']))
-    api = client()
-    state = status(api, ref)
-    if state != 'COMPLETE':
-        return dict(ref=ref, state=state)
-    expected = {p for p in panel.PHASES if p.startswith(stage)}
+    return LAB + '/' + str(int(receipt['version']))
+
+
+def download(api, ref, tmp, root, stage):
     pattern = rf'^gga-playtrace/{root.name}/{stage}[0-9]+[.]zip$'
+    lookup(api.kernels_output, ref, str(tmp), file_pattern=pattern, quiet=True, force=True, page_size=100)
+    return {p.stem: p.read_bytes() for p in (tmp / 'gga-playtrace' / root.name).glob('*.zip')}
+
+
+def diagnose(folder, ref, state, reason, blobs, logs):
+    output = folder / 'diagnostics' / ref.rsplit('/', 1)[1]
+    for phase, blob in blobs.items():
+        immutable(output / f'{phase}-{sha(blob)[:16]}.zip', blob)
+    details = encoded(dict(ref=ref, state=state, reason=reason, phases=sorted(blobs)))
+    immutable(output / (sha(details)[:16] + '.json'), details)
+    if logs:
+        immutable(output / (sha(logs)[:16] + '.log'), logs.encode())
+    return dict(ref=ref, state=state, diagnostic=str(output))
+
+
+def fetch(root, stage, panel):
+    folder = root / stage
+    ref = batch_ref(root, stage)
+    expected = {p for p in panel.PHASES if p.startswith(stage)}
+    verified = folder / 'verified.json'
+    doc = read(folder / 'lab.ipynb')
+    fingerprint = code_hash(sources(doc))
+    if verified.exists():
+        saved = read(verified)
+        require(saved['ref'] == ref and saved['source'] == fingerprint, 'Unexpected batch evidence')
+        require(set(saved['archives']) == expected and
+                all(sha((root / (p + '.zip')).read_bytes()) == digest for p, digest in saved['archives'].items()),
+                'Verified archives changed')
+        return review(root, panel)
+    api = client()
+    result = lookup(api.kernels_status, ref)
+    state = str(result.status).split('.')[-1]
+    if state not in ('COMPLETE', 'ERROR', 'CANCEL_ACKNOWLEDGED'):
+        return dict(ref=ref, state=state)
+    if state != 'COMPLETE':
+        reason = str(getattr(result, 'failure_message', '') or state)
+        blobs, logs = {}, ''
+        try:
+            logs = lookup(api.kernels_logs, ref)
+        except (OSError, ValueError) as err:
+            reason += ' | logs unavailable: ' + type(err).__name__
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                blobs = download(api, ref, Path(tmp), root, stage)
+        except (OSError, ValueError) as err:
+            reason += ' | artifacts unavailable: ' + type(err).__name__
+        return diagnose(folder, ref, state, reason, blobs, logs)
+    cfg = read(folder / 'inputs.json') if (folder / 'inputs.json').exists() else settings()
+    verify_version(api, ref, LAB_ID, cfg, doc)
     with tempfile.TemporaryDirectory() as tmp:
-        lookup(api.kernels_output, ref, tmp, file_pattern=pattern, quiet=True, force=True, page_size=100)
-        results = {p.stem: p.read_bytes() for p in (Path(tmp) / 'gga-playtrace' / root.name).glob('*.zip')}
-        require(set(results) == expected, 'Missing or unexpected batch files')
-        return record(root, stage, panel, results.items())
+        blobs = download(api, ref, Path(tmp), root, stage)
+        try:
+            require(set(blobs) == expected, 'Missing or unexpected batch files')
+            report = record(root, stage, panel, blobs.items())
+        except (ValueError, zipfile.BadZipFile, AssertionError) as error:
+            logs = ''.join(p.read_text(errors='replace') for p in Path(tmp).glob('*.log'))
+            result = diagnose(folder, ref, 'INVALID', str(error), blobs, logs)
+            raise ValueError(f"Batch not admitted: {error}. See {result['diagnostic']}") from error
+    immutable(verified, encoded(dict(ref=ref, source=fingerprint, build=root.name,
+                                      archives={p: report['archives'][p] for p in sorted(expected)})))
+    return report
 
 
 def quicksave(root, stage, doc):
@@ -111,16 +179,7 @@ def quicksave(root, stage, doc):
                                       version=int(response.version_number), no_run=True)))
     info = read(receipt)
     require(info['lab'] == LAB and (LAB_ID is None or LAB_ID == info['kernel_id']), 'Unexpected target')
-    with tempfile.TemporaryDirectory() as tmp:
-        ref = LAB + '/' + str(info['version'])
-        lookup(api.kernels_pull, ref, tmp, metadata=True, quiet=True)
-        remote = read(Path(tmp) / 'kernel-metadata.json')
-        require(remote['id'] == LAB and int(remote['id_no']) == info['kernel_id'], 'Wrong notebook')
-        for field in ('is_private', 'enable_gpu', 'enable_internet', 'machine_shape', 'docker_image'):
-            require(remote[field] == cfg[field], 'Check remote setting ' + field)
-        for field in ('dataset_sources', 'kernel_sources', 'model_sources', 'competition_sources'):
-            require(sorted(remote[field]) == sorted(cfg[field]), 'Check inputs ' + field)
-        require(sources(read(Path(tmp) / LIVE.name)) == sources(clean), 'Remote code mismatch')
+    verify_version(api, LAB + '/' + str(info['version']), info['kernel_id'], cfg, clean)
     if LAB_ID is None:
         require(read(PRIVATE) == CONFIG, 'Private config changed')
         pending = PRIVATE.with_suffix('.part')

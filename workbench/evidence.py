@@ -47,7 +47,9 @@ def contents(blob):
 
 
 def record(root, stage, panel, files):
+    pending = {}
     for phase, blob in files:
+        require(phase not in pending, 'Duplicate result ZIP')
         require(phase in panel.PHASES and phase.startswith(stage), 'Unexpected result for ' + stage)
         checked(blob, phase, root.name, panel)
         path = root / (phase + '.zip')
@@ -55,8 +57,10 @@ def record(root, stage, panel, files):
             original = path.read_bytes()
             require(original == blob or contents(original) == contents(blob),
                     'Conflicting evidence. Use a new trial for an independent run.')
-        else:
-            immutable(path, blob)
+            blob = original
+        pending[phase] = blob
+    for phase, blob in pending.items():
+        immutable(root / (phase + '.zip'), blob)
     return review(root, panel)
 
 
