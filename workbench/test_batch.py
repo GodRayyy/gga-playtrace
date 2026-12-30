@@ -50,6 +50,67 @@ class Batch(unittest.TestCase):
     def fetch(self):
         return cloud.fetch(self.root, 'screen', self.panel)
 
+    def pending(self):
+        (self.folder / 'receipt.json').unlink()
+        cfg = build.settings()
+        intent = dict(lab=build.LAB, build=self.root.name, stage='screen', accelerator=cfg['machine_shape'])
+        (self.folder / 'requested.json').write_bytes(build.encoded(intent))
+        (self.folder / 'inputs.json').write_bytes(build.encoded(cfg))
+        meta = SimpleNamespace(ref=build.LAB, id=cloud.LAB_ID, current_version_number=10, **{
+            k: cfg[k] for k in ('enable_gpu', 'enable_tpu', 'is_private', 'enable_internet',
+                                'machine_shape', 'docker_image')})
+        for k in ('dataset', 'kernel', 'model', 'competition'):
+            setattr(meta, k + '_data_sources', list(reversed(cfg[k + '_sources'])))
+        return SimpleNamespace(metadata=meta, blob=SimpleNamespace(source=build.encoded(self.lab)))
+
+    def test_inspect_missing_receipt_does_not_admit_or_resend(self):
+        snapshot = self.pending()
+        args = SimpleNamespace(action='remote', progress=True, build=None, stage=None)
+        before = {p: p.read_bytes() for p in self.folder.iterdir()}
+        with patch.object(flow, 'current', return_value=(self.root, 'screen', self.panel, self.lab)), \
+                patch.object(cloud, '_latest', return_value=snapshot):
+            result = flow.monitor(args, 0)
+            self.assertEqual(result, dict(build=self.root.name, stage='screen', request_unconfirmed=True,
+                                         latest_ref=build.LAB + '/10', latest_state='COMPLETE',
+                                         code_match=True, settings_match=True))
+            self.api.kernels_status.assert_called_once_with(build.LAB + '/10')
+            snapshot.metadata.model_data_sources = ['different']
+            snapshot.blob.source = build.encoded(build.notebook({'evaluate': 'pass', 'boot': 'pass'}, {}))
+            result = flow.monitor(args, 0)
+            self.assertFalse(result['settings_match'])
+            self.assertFalse(result['code_match'])
+        with self.assertRaisesRegex(ValueError, 'Already requested'):
+            cloud.batch(self.root, 'screen', self.lab, True)
+        self.api.kernels_output.assert_not_called()
+        self.assertEqual({p: p.read_bytes() for p in self.folder.iterdir()}, before)
+
+    def test_unconfirmed_request_requires_the_approved_lab(self):
+        snapshot = self.pending()
+        with patch.object(cloud, '_latest', return_value=snapshot) as latest:
+            snapshot.metadata.is_private = False
+            with self.assertRaisesRegex(ValueError, 'privacy'):
+                cloud.pending_status(self.root, 'screen')
+            self.api.kernels_status.assert_not_called()
+            path = self.folder / 'requested.json'
+            path.write_bytes(build.encoded(dict(build.read(path), stage='blind')))
+            with self.assertRaisesRegex(ValueError, 'Mismatched'):
+                cloud.pending_status(self.root, 'screen')
+            latest.assert_called_once()
+
+    def test_concurrent_receipt_wins_and_also_blocks_duplicate_send(self):
+        snapshot = self.pending()
+        receipt = self.folder / 'receipt.json'
+        def update(ref):
+            receipt.write_bytes(build.encoded(dict(build.read(self.folder / 'requested.json'), version=10)))
+            return SimpleNamespace(status='QUEUED')
+        self.api.kernels_status.side_effect = update
+        with patch.object(cloud, '_latest', return_value=snapshot):
+            with self.assertRaisesRegex(ValueError, 'changed during inspection'):
+                cloud.pending_status(self.root, 'screen')
+        (self.folder / 'requested.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'Already requested'):
+            cloud.batch(self.root, 'screen', self.lab, True)
+
     def test_transient_status_denial_on_fetch(self):
         ref = build.LAB + '/9'
         denied = ValueError(f"Cannot access kernel '{ref}' (Permission 'kernels.get' was denied).")
