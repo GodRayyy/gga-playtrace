@@ -364,6 +364,22 @@ class Progress(unittest.TestCase):
         self.api.kernels_logs_stream.side_effect = OSError('private detail')
         self.assertEqual(self.check(), {'log_unavailable': True})
 
+    def test_empty_logs_leave_count_unknown(self):
+        for rows in ([], ['not a progress marker'], ['GGA_RESULT example base 10 True']):
+            self.stream(rows)
+            self.assertEqual(self.check(), {'log_unavailable': True})
+        self.api.kernels_logs.return_value = '[]'
+        self.assertEqual(self.check('COMPLETE'), {'log_unavailable': True})
+        self.stream(self.lines[:4])
+        self.assertEqual(self.check()['observed_results'], 0)
+
+    def test_timeout_without_marker_leaves_count_unknown(self):
+        def timed_out():
+            yield {'data': 'notice'}
+            raise self.progress.EndOfSample()
+        self.api.kernels_logs_stream.return_value = timed_out()
+        self.assertEqual(self.check(), {'log_unavailable': True})
+
     def test_blocked_stream_releases_alarm(self):
         import signal
         import time
