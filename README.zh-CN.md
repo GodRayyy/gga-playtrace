@@ -1,0 +1,50 @@
+# PlayTrace · 游戏智能体配对评测
+
+[English](README.md) · [本地示例](notebooks/gga-playtrace.ipynb) · [比赛主页](https://www.kaggle.com/competitions/generalist-gaming-agent)
+
+在同一款游戏、同一个种子和同样的时间预算下轮换运行两个策略。先用本地回归筛掉明显错误，再用真实模型检查新游戏和长局表现。项目以 V6.2 开局策略为基线，首个候选 V6.6.2 会在等待规划时复用曾有效的点击，并拦截部分误触导航和外链的操作。
+
+## 从一场持平实验说起
+
+V6.4 在四款练习游戏中平均提升 0.1181，但两轮增幅分别为 +0.2494 和 −0.0131，合计 4 胜 4 负。按游戏和种子重采样得到的 95% 区间为 [−0.0513, +0.3229]。公开榜上，V6.2 和 V6.4 都是 **0.372**。这个例子说明只看短测均值容易误判。项目没有给 V6.6.2 标注未经验证的榜单成绩。
+
+[五格示例](notebooks/gga-playtrace.ipynb) 会生成两组平均增幅完全相同的合成数据。你可以看到为什么一次大幅领先无法通过稳定性检查，而跨游戏的小幅改善可以通过。
+
+## 在本地运行
+
+使用 macOS 或 Linux，推荐 Python 3.12。在仓库根目录运行以下命令。
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+./gga check
+./gga test
+```
+
+默认运行 14 个合成场景，无需联网、显卡或比赛账号。缺少上游代码和历史记录时，依赖它们的测试会跳过。回归检查覆盖召回、导航键和链接，不会推理模型或预测公开榜成绩。
+
+## 在 Kaggle 上运行
+
+先阅读[比赛规则](https://www.kaggle.com/competitions/generalist-gaming-agent/rules)，确认已经参赛并有权访问[所列输入](runtime/inputs.json)。下载后先审阅上游代码，再执行生成的 Notebook。
+
+```sh
+python -m pip install 'kaggle==2.2.5'
+kaggle auth login
+./gga upstream
+./gga prepare
+./gga test
+```
+
+在仓库根目录新建仅本地使用的 `.playtrace.json`，内容为 `{"owner":"你的Kaggle用户名"}`。执行 `./gga save` 私有快存到自己的账号。首次保存会回读核验并记录编号，不运行 GPU。认证交给 Kaggle CLI。
+
+- **交互调试**　连接干净的 Kaggle Jupyter 会话，打开 `live/gga-playtrace.ipynb` 并运行两格。完成后先保存再执行 `./gga collect`。每次只改 [workbench/src](workbench/src) 中的一项策略，执行 `./gga prepare` 并确认编辑器已更新，通常只需重跑第二格。启动环境或模型变化后重新初始化。
+- **后台评测**　`./gga batch` 只预览，`./gga batch --run` 才会启动消耗配额的独立任务。`./gga remote` 查状态，`./gga fetch` 按回执取回对应结果。切换候选后也能用 `./gga fetch --build 构建编号 --stage screen` 取回旧任务。
+
+## 从初筛到长局
+
+依次执行 `./gga prepare`、`./gga prepare blind`、`./gga prepare long`。每阶段都要执行、保存和归档，再查看 `./gga status`。三阶段分别有 8、24、12 组对照，每局 90、120、600 秒。后两阶段要求平均归一化增幅至少 0.01，且各轮均值不下降。盲测还要求重采样区间下界为正。这些是实验门槛，反复针对盲测调参会削弱其独立性。
+
+沿用相同编号可恢复进度，需要独立复测时在各阶段都加上 `--trial r2`。完整证据保存在 `outputs/scorebook/playtrace/`，全部通过后可用 `./gga freeze` 在本地冻结记录。工具不提交比赛。
+
+原创部分采用 [MIT 许可](LICENSE)。[上游代码和贡献者](runtime/credits.json)、模型、数据及其依赖保留原有条款。仓库不分发上游 Notebook、游戏资源、权重、个人回放或比赛文件。

@@ -1,0 +1,218 @@
+import base64
+import contextlib
+import io
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from . import build, cloud, evidence, flow, upstream
+
+
+@unittest.skipUnless(upstream.SOURCE.exists(), 'Run ./gga upstream for integration tests')
+class Workbench(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.info, self.panel, self.release, self.payload = build.assemble('main')
+        self.doc = build.render(self.info, self.payload, 'screen')
+        self.root = self.tmp / self.info['build']
+        build.immutable(self.root / 'identity.json', build.encoded(self.info))
+        build.immutable(self.root / 'screen/lab.ipynb', build.encoded(self.doc))
+
+    def test_pinned_build(self):
+        self.assertEqual(self.info, build.assemble('main')[0])
+        other = build.assemble('repeat')[0]
+        self.assertNotEqual(self.info['build'], other['build'])
+        self.assertEqual(self.info['candidate'], other['candidate'])
+        self.assertEqual(self.info['runtime'], other['runtime'])
+        release = build.sources(self.release)
+        self.assertEqual(release['select'].strip(), 'Agent=LinkRecallAgent')
+        self.assertTrue(set(release).isdisjoint({'jam', 'design', 'benchmark', 'evaluate'}))
+        for name in build.PARTS:
+            self.assertEqual(release[name], self.payload[2][name])
+        self.assertEqual(len(self.doc['cells']), 2)
+        self.assertTrue(all(not c['outputs'] for c in self.doc['cells']))
+
+    def test_session_rerun(self):
+        events = []
+        def start(key, cells):
+            self.assertEqual(cells, self.payload[1])
+            ns['start_session'](key, {'boot': "MANAGER=manager\nevents.append('loaded')"})
+        ns = dict(events=events, chromium=SimpleNamespace(wait=lambda: 0), RERUN=False,
+                  manager=SimpleNamespace(ready=lambda: True, backend=True),
+                  BACKGROUND_COACH=SimpleNamespace(available=lambda: True),
+                  _flash_healthy=lambda timeout: True, OpeningAgent=object(), start=start)
+        boot, evaluate = build.sources(self.doc).values()
+        boot = boot.replace('\nstart_session(', '\nstart(')
+        exec(boot, ns)
+        exec(boot, ns)
+        self.assertEqual(events, ['loaded'])
+        run = ns['run_trial']
+        def evaluate_mock(key, build_id, stage, cells):
+            self.assertEqual(cells, self.payload[2])
+            fake = """
+assert 'counter' not in globals()
+counter=1
+ARMS={BASE:OpeningAgent}
+def run_and_export(phase):
+    events.append((BUILD_ID,phase))
+    return {'complete':True}
+def check_grade(stage):
+    events.append(stage)
+"""
+            run(key, build_id, stage, dict(design=cells['design'], benchmark=fake))
+        ns['run_trial'] = evaluate_mock
+        exec(evaluate, ns)
+        exec(evaluate, ns)
+        self.assertEqual(events[1:4], [(self.root.name, 'screen1'), (self.root.name, 'screen2'), 'screen'])
+        self.assertEqual(events[1:4], events[4:])
+        with self.assertRaises(RuntimeError):
+            run('other', self.root.name, 'screen', {})
+        ns['_flash_healthy'] = lambda timeout: False
+        ns['time'] = SimpleNamespace(sleep=lambda seconds: None)
+        with self.assertRaises(RuntimeError):
+            exec(evaluate, ns)
+
+    def test_live_preserved(self):
+        live = self.tmp / 'live.ipynb'
+        saved = build.read(self.root / 'screen/lab.ipynb')
+        saved['cells'][0]['execution_count'] = 1
+        saved['cells'][1]['execution_count'] = 2
+        live.write_bytes(build.encoded(saved))
+        updated = build.render(self.info, self.payload, 'blind')
+        with patch.object(flow, 'RUNS', self.tmp), patch.object(flow, 'LIVE', live):
+            flow.save_live(self.doc)
+            self.assertEqual(build.read(live), saved)
+            flow.save_live(updated)
+            self.assertEqual(build.read(live)['cells'][0], saved['cells'][0])
+            self.assertIsNone(build.read(live)['cells'][1]['execution_count'])
+            self.assertEqual(len(list((self.root / 'screen').glob('saved-*.ipynb'))), 1)
+            saved['cells'][0]['source'] = ['user_change=1']
+            live.write_bytes(build.encoded(saved))
+            with self.assertRaises(ValueError):
+                flow.save_live(updated)
+            self.assertEqual(build.read(live), saved)
+
+    @unittest.skipUnless('fixtures' in build.CONFIG, 'Private replay archives are optional')
+    def test_real_replay(self):
+        panel = build.design_module(upstream.script('design'))
+        panel.TEST = 'v64'
+        panel.ACTIONS = {'early', 'navigation', 'probe'}
+        old = self.tmp / '05c7fbbc8ff62874'
+        html = []
+        for name in ('screen1', 'screen2'):
+            blob = (build.ROOT / build.CONFIG['fixtures'] / 'gga-v64-20261221/gpu' / (name + '.zip')).read_bytes()
+            data = base64.b64encode(blob).decode()
+            html.append(f'<a download="{name}.zip" href="data:application/zip;base64,{data}">{name} {build.sha(blob)}</a>')
+        doc = {'cells': [{'outputs': [{'data': {'text/html': html}}]}]}
+        progress = evidence.record(old, 'screen', panel, evidence.attachments(doc))
+        result = progress['decisions']['screen']
+        self.assertEqual((result['wins'], result['losses']), (4, 4))
+        self.assertAlmostEqual(result['delta'], .11810897435897434)
+        self.assertFalse(progress['eligible'])
+        with self.assertRaises(ValueError):
+            evidence.permit('blind', progress)
+        with self.assertRaises(ValueError):
+            evidence.record(self.root, 'screen', self.panel, evidence.attachments(doc))
+        retry = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(blob)) as original, zipfile.ZipFile(retry, 'w') as new:
+            for name in original.namelist():
+                new.writestr(name, original.read(name))
+        repeated = evidence.record(old, 'screen', panel, [('screen2', retry.getvalue())])
+        self.assertEqual(progress['archives'], repeated['archives'])
+        html[0] = html[0].replace('base64,', 'base64,AAAA')
+        with self.assertRaises(ValueError):
+            list(evidence.attachments(doc))
+
+    def test_broken_output_can_restart(self):
+        live = self.tmp / 'live.ipynb'
+        self.doc['cells'][1]['outputs'] = [{'data': {'text/html': ['data:application/zip;base64,corrupt']}}]
+        live.write_bytes(build.encoded(self.doc))
+        info, _, _, payload = build.assemble('retry')
+        next_lab = build.render(info, payload, 'screen')
+        with patch.object(flow, 'RUNS', self.tmp), patch.object(flow, 'LIVE', live), contextlib.redirect_stderr(io.StringIO()):
+            flow.save_live(next_lab)
+        self.assertEqual(build.read(live)['metadata']['gga']['build'], info['build'])
+        self.assertFalse(list(self.root.glob('*.zip')))
+        self.assertEqual(build.read(next((self.root / 'screen').glob('saved-*.ipynb'))), self.doc)
+
+    def test_freeze_tag_and_no_resubmission(self):
+        for stage in build.STAGES:
+            lab = build.render(self.info, self.payload, stage)
+            build.immutable(self.root / stage / 'lab.ipynb', build.encoded(lab))
+        build.immutable(self.root / 'offline.json', build.encoded(dict(source_sha256=self.info['sources'])))
+        build.immutable(self.root / 'candidate.ipynb', build.encoded(self.release))
+        passed = dict(eligible=True, archives={'screen1': 'abc'}, pairs={},
+                      decisions={s: {'delta': .02} for s in build.STAGES})
+        with patch.object(evidence, 'BOOK', self.tmp), patch.object(evidence, 'review', return_value=passed):
+            def run():
+                return evidence.freeze(self.root, self.info, self.panel, self.release, self.payload, build.render)
+            tag = run()
+            self.assertEqual(tag, 'GGA-' + self.info['candidate'][:12])
+            self.assertEqual(run(), tag)
+            passed['archives'] = {'screen1': 'def'}
+            with self.assertRaises(ValueError):
+                run()
+
+    def test_unsafe_archive(self):
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, 'w') as z:
+            z.writestr('../x.json', '{}')
+        with self.assertRaisesRegex(ValueError, 'ZIP path'):
+            evidence.checked(payload.getvalue(), 'screen1', self.root.name, self.panel)
+
+    def test_gates(self):
+        for kind in build.STAGES:
+            phases = {}
+            for p in self.panel.PHASES:
+                if p.startswith(kind):
+                    phases[p] = [dict(job, valid=True, events={'recall': 1} if job['variant'] != 'v62' else {},
+                                      first_hash='a', actions=10, wait_s=0, p95_s=.1, reloads=0,
+                                      raw=self.panel.REFS[job['game']][1] if job['variant'] != 'v62' else 0)
+                                 for job in self.panel.schedule(p)]
+            stats, pairs = evidence.decision(self.panel, kind, phases)
+            self.assertTrue(stats['pass_gate'])
+            self.assertEqual(len(pairs), dict(screen=8, blind=24, long=12)[kind])
+            for rows in phases.values():
+                for r in rows:
+                    r['raw'] *= .005
+            if kind != 'screen':
+                stats, _ = evidence.decision(self.panel, kind, phases)
+                self.assertIn('gain_below_0.01', stats['problems'])
+        with self.assertRaises(ValueError):
+            evidence.freeze(self.root, self.info, self.panel, self.release, self.payload, build.render)
+
+    @patch.object(build, 'LAB_ID', 123)
+    @patch.object(cloud, 'LAB_ID', 123)
+    def test_batch_only_when_requested(self):
+        cfg = build.settings()
+        api = Mock(spec=['kernels_push', 'kernels_status', 'kernels_pull', 'kernels_output'])
+        def pull(name, folder, **kwargs):
+            (Path(folder) / 'kernel-metadata.json').write_bytes(build.encoded(cfg))
+        api.kernels_pull.side_effect = pull
+        api.kernels_status.return_value.status = 'RUNNING'
+        api.kernels_push.return_value = SimpleNamespace(error=None, kernel_id=build.LAB_ID,
+                                                        version_number=9, to_dict=lambda: {})
+        with patch.object(cloud, 'client', return_value=api) as connect:
+            self.assertTrue(cloud.batch(self.root, 'screen', self.doc, False)['dry_run'])
+            connect.assert_not_called()
+            with self.assertRaises(ValueError):
+                cloud.batch(self.root, 'screen', self.doc, True)
+            api.kernels_push.assert_not_called()
+            api.kernels_status.return_value.status = 'COMPLETE'
+            self.assertEqual(cloud.batch(self.root, 'screen', self.doc, True)['version'], 9)
+            with self.assertRaises(ValueError):
+                cloud.batch(self.root, 'screen', self.doc, True)
+            api.kernels_push.assert_called_once()
+            api.kernels_status.return_value.status = 'QUEUED'
+            self.assertEqual(cloud.fetch(self.root, 'screen', self.panel)['state'], 'QUEUED')
+            api.kernels_status.assert_called_with(build.LAB + '/9')
+            api.kernels_output.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

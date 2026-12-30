@@ -1,2 +1,64 @@
-# gga-playtrace
-PlayTrace · Reproducible game agent experiments for Kaggle GGA, with offline regression tests, paired seeds and staged GPU evaluation.
+# PlayTrace
+
+[简体中文](README.zh-CN.md) · [Learning notebook](notebooks/gga-playtrace.ipynb) · [Kaggle competition](https://www.kaggle.com/competitions/generalist-gaming-agent)
+
+PlayTrace compares game agents on the same games, seeds and time budgets. It keeps the model warm between policy edits, records raw evidence for each pair, and checks whether an improvement survives new games and longer episodes.
+
+**Start with the [five-cell notebook](notebooks/gga-playtrace.ipynb).** It constructs two synthetic experiments with exactly the same mean gain. A single lucky result fails the stability checks. Smaller gains spread across games pass. The demo runs on a CPU without Kaggle credentials or a model.
+
+## Why use paired tests?
+
+In an earlier experiment, the V6.4 policy beat V6.2 by 0.1181 on a four-game practice screen. The two seed rounds differed sharply (+0.2494 and −0.0131). Four wins and four losses gave a 95% bootstrap interval of [−0.0513, +0.3229]. Both policies scored **0.372** on the public leaderboard. Raw progress on practice games and competition scores have different scales.
+
+PlayTrace starts from the V6.2 opening policy and a V6.6.2 challenger that recalls previously useful clicks and guards navigation keys and links. The challenger has no reported leaderboard score here.
+
+## Run offline
+
+Use Python 3.10–3.12 on macOS or Linux. Python 3.12 is recommended for the Kaggle CLI.
+
+```sh
+git clone https://github.com/GodRayyy/gga-playtrace.git
+cd gga-playtrace
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+./gga check
+./gga test
+```
+
+The default regression suite uses 14 synthetic cases. It checks action behavior with a stubbed model. Historical replays and integration tests requiring external inputs are skipped when those inputs are absent. To open the demo locally, use a Jupyter editor with this Python environment, or install JupyterLab.
+
+## Build the GPU lab
+
+Join the competition, accept the [rules](https://www.kaggle.com/competitions/generalist-gaming-agent/rules), and check access to the models and datasets in [inputs.json](runtime/inputs.json). Review the upstream code before executing the generated notebook.
+
+```sh
+python -m pip install 'kaggle==2.2.5'
+kaggle auth login
+./gga upstream
+./gga prepare
+./gga test
+```
+
+The first command after authentication downloads [OZ v22](https://www.kaggle.com/code/ozertuu/gga-agent-0-429/versions/22) into an ignored cache. The builder verifies the source digest, generates a private two-cell lab at `live/gga-playtrace.ipynb` and checks the release candidate against the same policy source. The GPU lab requires Kaggle inputs, the matching runtime and a compatible GPU.
+
+To use the optional Kaggle controls, create a local `.playtrace.json` with `{"owner":"your-kaggle-username"}`. Run `./gga save` to create a **private**, unexecuted notebook named `gga-playtrace`. The tool verifies the saved version and remembers its numeric ID. An existing notebook without a matching local ID requires manual verification. Keep credentials in the Kaggle CLI.
+
+- **Interactive** — Connect a fresh Kaggle Jupyter session. Run both cells once. After editing [the policy](workbench/src), save completed outputs, run `./gga collect`, then `./gga prepare`. Confirm the editor reloaded the new build and run only the second cell. Restart after changing the bootstrap or model.
+- **Batch** — `./gga batch` previews the job. Only `./gga batch --run` starts a new GPU session. It consumes quota. Check `./gga remote` and retrieve the exact version with `./gga fetch`. Use `./gga fetch --build BUILD_ID --stage screen` if the local notebook has moved on.
+
+## Decide whether to advance
+
+| Stage | Games | Seeds per game | Seconds per arm | Pairs | Command |
+|---|---:|---:|---:|---:|---|
+| Screen | 4 | 2 | 90 | 8 | `./gga prepare` |
+| Held-out games | 8 | 3 | 120 | 24 | `./gga prepare blind` |
+| Long episodes | 4 | 3 | 600 | 12 | `./gga prepare long` |
+
+For each stage, execute the prepared lab, save it and run `./gga collect`, or fetch a batch. Inspect `./gga status` before advancing. Each stage has paired checks for wins, intervention coverage and runtime failures. The last two also require a mean normalized gain of at least 0.01 and no negative seed-round mean. The held-out stage requires a strictly positive bootstrap lower bound. These thresholds are experimental. Repeated tuning on the same held-out games weakens their value as a control.
+
+A build fingerprints the source, runtime, test protocol and trial. Resume a partial run under the same build. For an independent repeat use `--trial r2` on every prepare command. Raw ZIPs, schedules, source snapshots and reports stay under `outputs/scorebook/playtrace/`. After every gate passes, `./gga freeze` produces a local evidence record. No command submits an entry to the competition.
+
+## Sources and licensing
+
+Original PlayTrace code is released under the [MIT License](LICENSE). The public repository excludes competition data, game assets, saved sessions, model weights and the upstream notebook. The private builder adapts [Ertuğrul Özer’s v22 agent](https://www.kaggle.com/code/ozertuu/gga-agent-0-429/versions/22), with the actor/coach work by kindasomethin, QwenFN by nihilisticneuralnet, sample solvers by Tong Hui Kang and inference resources by dfranzen and contributors. See [credits and changes](runtime/credits.json) and [input references](runtime/inputs.json). Upstream code, models, datasets and dependencies retain their own terms. Review those terms before redistributing any generated artifact.

@@ -1,0 +1,171 @@
+import argparse
+import fcntl
+import json
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+from . import cloud, upstream
+from .build import (AGENT, LIVE, RUNS, STAGES, assemble, design_module, encoded, immutable,
+                    offline, read, render, require, sha, sources)
+from .evidence import attachments, freeze, permit, record, review
+
+
+def current(path=None):
+    doc = read(path or LIVE)
+    key = doc['metadata']['gga']
+    build, stage = key['build'], key['stage']
+    require(re.fullmatch('[a-f0-9]{20}', build) and stage in STAGES, 'Bad notebook identifier')
+    root = RUNS / build
+    require(sources(doc) == sources(read(root / stage / 'lab.ipynb')),
+            'Notebook edited outside the generator. Save your edits in workbench/src first.')
+    info = read(root / 'identity.json')
+    require(info['build'] == build and info['version'] == 'wb_' + info['candidate'][:12],
+            'Identity mismatch')
+    design = upstream.script('design').replace("TEST='v662'", "TEST=" + repr(info['version']))
+    return root, stage, design_module(design), doc
+
+
+def check(trial):
+    identity, panel, release, payload = assemble(trial)
+    result = offline()
+    require(identity['sources'] == result['source_sha256'], 'Candidate changed during checks')
+    return identity, panel, release, payload, result
+
+
+def archive_saved(root, stage, panel, doc, old):
+    saved = root / stage / ('saved-' + sha(old)[:16] + '.ipynb')
+    immutable(saved, old)
+    try:
+        record(root, stage, panel, attachments(doc))
+    except (ValueError, zipfile.BadZipFile) as error:
+        print(f'Unverified results preserved in {saved}. {error}', file=sys.stderr)
+
+
+def save_live(new):
+    old = LIVE.read_bytes() if LIVE.exists() else None
+    if old:
+        root, stage, panel, doc = current()
+        if sources(doc) == sources(new):
+            return
+        if any(c.get('outputs') or c.get('execution_count') is not None for c in doc['cells']):
+            archive_saved(root, stage, panel, doc, old)
+        if sources(doc)['boot'] == sources(new)['boot']:
+            new['cells'][0] = doc['cells'][0]
+            new['metadata'].update({k: v for k, v in doc['metadata'].items()
+                                    if k not in ('gga', 'provenance')})
+    LIVE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = LIVE.with_suffix('.part')
+    tmp.write_bytes(encoded(new))
+    require((LIVE.read_bytes() if LIVE.exists() else None) == old, 'Notebook changed while preparing')
+    tmp.replace(LIVE)
+
+
+def prepare(stage, trial):
+    info, panel, release, payload, result = check(trial)
+    root = RUNS / info['build']
+    immutable(root / 'identity.json', encoded(info))
+    immutable(root / 'candidate.ipynb', encoded(release))
+    immutable(root / 'offline.json', encoded(result))
+    jobs = {p: list(panel.schedule(p)) for p in panel.PHASES}
+    immutable(root / 'schedule.json', encoded(jobs))
+    if stage != 'screen' and LIVE.exists():
+        previous, kind, design, doc = current()
+        if previous == root and STAGES.index(kind) < STAGES.index(stage):
+            record(root, kind, design, attachments(doc))
+    permit(stage, review(root, panel))
+    doc = render(info, payload, stage)
+    immutable(root / stage / 'lab.ipynb', encoded(doc))
+    save_live(doc)
+    return dict(file=str(LIVE), build=root.name, trial=trial, stage=stage, candidate=info['candidate'],
+                mode=result['mode'], traces=result['replay']['traces'], gpu_started=False)
+
+
+def compact(report):
+    if 'decisions' not in report:
+        return report
+    summary = {k: report[k] for k in ('build', 'missing', 'eligible')}
+    for kind, stats in report['decisions'].items():
+        summary[kind] = {k: stats[k] for k in ('pairs', 'delta', 'ci95', 'pass_gate', 'problems')}
+    return summary
+
+
+def main(args):
+    if args.action == 'test':
+        subprocess.run([AGENT, '-B', '-m', 'unittest', 'workbench.test_flow', 'workbench.test_offline'], check=True)
+        return dict(tests='passed')
+    if args.action == 'check':
+        return offline()
+    if args.action == 'upstream':
+        return upstream.download(cloud.client())
+    if args.action == 'prepare':
+        return prepare(args.stage, args.trial)
+    if args.action in ('remote', 'fetch') or (args.action == 'batch' and args.run):
+        require(cloud.LAB_ID is not None, 'Connect your private Kaggle notebook in .playtrace.json')
+    if args.action == 'remote':
+        return dict(lab=cloud.LAB, state=cloud.status(cloud.client(), cloud.LAB))
+    source = None
+    if args.action == 'fetch' and args.build:
+        require(re.fullmatch('[a-f0-9]{20}', args.build), 'Invalid build')
+        source = RUNS / args.build / args.stage / 'lab.ipynb'
+    root, stage, panel, doc = current(source)
+    if args.action == 'collect':
+        files = attachments(doc) if args.folder is None else (
+            (p.stem, p.read_bytes()) for p in sorted(args.folder.glob(stage + '*.zip')))
+        files = list(files)
+        require(files, 'No result ZIPs. Save the evaluated notebook or supply the folder containing ZIPs.')
+        return compact(record(root, stage, panel, files))
+    if args.action == 'fetch':
+        return compact(cloud.fetch(root, stage, panel))
+    progress = review(root, panel)
+    info = read(root / 'identity.json')
+    if args.action == 'status':
+        return dict(compact(progress), trial=info['trial'], stage=stage, outputs=len(list(attachments(doc))),
+                    current_source=assemble(info['trial'])[0] == info)
+    identity, panel, release, payload, result = check(info['trial'])
+    require(identity == info and sources(render(info, payload, stage)) == sources(doc),
+            'Source changed. Run prepare first.')
+    permit(stage, progress)
+    if args.action == 'save':
+        return cloud.quicksave(root, stage, doc)
+    if args.action == 'batch':
+        require(not list(attachments(doc)), 'Collect current results first')
+        return cloud.batch(root, stage, doc, args.run)
+    return dict(tag=freeze(root, info, panel, release, payload, render), submission=False)
+
+
+def cli():
+    parser = argparse.ArgumentParser(description='GGA 私有实验工作台，所有命令均不会正式提交比赛')
+    modes = parser.add_subparsers(dest='action', required=True)
+    modes.add_parser('check', help='离线回放当前源码')
+    modes.add_parser('upstream', help='下载并校验指定版本的公开上游代码')
+    modes.add_parser('test', help='运行工作流和策略回归测试')
+    prep = modes.add_parser('prepare', help='本地验证并更新固定 Notebook')
+    prep.add_argument('stage', choices=STAGES, nargs='?', default='screen')
+    prep.add_argument('--trial', default='main', help='独立复测编号')
+    modes.add_parser('status', help='显示已归档进度及当前源码状态')
+    collect = modes.add_parser('collect', help='校验并归档 Notebook 或目录里的结果')
+    collect.add_argument('folder', nargs='?', type=Path)
+    modes.add_parser('save', help='仅私有快存到 Kaggle，不启动 GPU')
+    modes.add_parser('remote', help='只读检查实验 Notebook 的批处理状态')
+    batch = modes.add_parser('batch', help='预览私有后台评测')
+    batch.add_argument('--run', action='store_true', help='实际启动一次 Kaggle GPU 实验，会消耗配额')
+    fetch = modes.add_parser('fetch', help='按已记录的 Kaggle 版本号取回评测结果')
+    fetch.add_argument('--build', help='指定之前排队的构建编号')
+    fetch.add_argument('--stage', choices=STAGES, default='screen', help='搭配 --build 指定阶段')
+    modes.add_parser('freeze', help='全阶段通过后写入本地台账')
+    args = parser.parse_args()
+    require(__debug__, 'Python assertions required')
+    RUNS.mkdir(parents=True, exist_ok=True)
+    with (RUNS / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print(json.dumps(main(args), ensure_ascii=False, indent=2))
+
+
+if __name__ == '__main__':
+    try:
+        cli()
+    except (ValueError, OSError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:
+        sys.exit('GGA stopped: ' + str(exc))

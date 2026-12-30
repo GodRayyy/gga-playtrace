@@ -1,0 +1,33 @@
+{
+  "attribution": [
+    "https://www.kaggle.com/code/huikang/gga-public-solver",
+    "https://www.kaggle.com/code/nihilisticneuralnet/gga-qwenfn-agent?scriptVersionId=373376666",
+    "https://www.kaggle.com/code/kindasomethin/gga-0-415-thinking-coach-fast-actor-turn-mode"
+  ],
+  "author": "Ertuğrul Özer (ozertuu)",
+  "changes": "Removed Markdown, outputs and comments. Converted writefile cells to UTF-8 Path writes. Executable AST checked for each original cell. V6.2 replaces blind mouse opening scans with bounded visual selection and early handoff. Sample solvers and model prompts unchanged. V6.6 compares V6.2 with and without reuse of observed clicks during stalled turn planning. V6.6.1 retains the V6.4 guard against unlisted navigation keys. V6.6.2 checks for underlined links on single left clicks in turn mode. PlayTrace isolates experiments by source and trial and reuses a running model across stages.",
+  "contributors": [
+    "kindasomethin",
+    "nihilisticneuralnet",
+    "dfranzen",
+    "huikang",
+    "kozykappa",
+    "areebbb",
+    "evgendvorkin",
+    "lightningv08",
+    "dennis6886",
+    "dosjannazirbayev",
+    "b05204047elias",
+    "alexchilton",
+    "Tufa Labs"
+  ],
+  "evaluation_sources": [
+    "https://www.kaggle.com/datasets/teddybrown414/gga-practice-pack",
+    "https://www.kaggle.com/datasets/alexchilton/gga-open-jam-games-test-set"
+  ],
+  "role": "lab",
+  "sha256": "db9f3f0561d5f506b87dc6c257cc3241f180c9913b980fa34e1f8606a985671d",
+  "source": "https://www.kaggle.com/code/ozertuu/gga-agent-0-429",
+  "title": "GGA Agent 0.429+",
+  "version": 22
+}
