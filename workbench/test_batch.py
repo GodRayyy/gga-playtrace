@@ -314,6 +314,76 @@ class Batch(unittest.TestCase):
             handle.assert_called_once_with(args)
             sleep.assert_called_once_with(1.)
 
+    def monitor_fetch(self, events, seconds=600):
+        args = SimpleNamespace(action='fetch', build=self.root.name, stage='screen')
+        with patch.object(flow, 'main', side_effect=events), patch.object(flow, 'RUNS', self.root.parent):
+            return flow.monitor(args, seconds)
+
+    def test_wait_recovers_after_confirmed_batch_becomes_unavailable(self):
+        ref = build.LAB + '/9'
+        running = dict(ref=ref, state='RUNNING')
+        denied = cloud.StatusUnavailable(ref, 'denied')
+        done = dict(eligible=False)
+        with patch.object(flow.time, 'sleep') as sleep, contextlib.redirect_stderr(io.StringIO()) as errors:
+            sequence = [running, denied, denied, running, denied, done]
+            self.assertEqual(self.monitor_fetch(sequence), done)
+            self.assertEqual([c.args for c in sleep.call_args_list], [(45,)] * 5)
+            self.assertEqual(errors.getvalue().count('status unavailable'), 3)
+            self.assertNotIn('denied', errors.getvalue())
+
+    def test_wait_requires_previous_success_and_unchanged_receipt(self):
+        ref = build.LAB + '/9'
+        active = dict(ref=ref, state='QUEUED')
+        denied = cloud.StatusUnavailable(ref, 'denied')
+        with patch.object(flow.time, 'sleep') as sleep, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(cloud.StatusUnavailable):
+                self.monitor_fetch([denied])
+            sleep.assert_not_called()
+            for error in (cloud.StatusUnavailable(build.LAB + '/10', 'other'), ValueError('unrelated')):
+                with self.assertRaisesRegex(ValueError, str(error)):
+                    self.monitor_fetch([active, error])
+            receipt = self.folder / 'receipt.json'
+            receipt.write_bytes(build.encoded(dict(build.read(receipt), version=10)))
+            with self.assertRaisesRegex(ValueError, 'receipt changed'):
+                self.monitor_fetch([active])
+
+    def test_wait_limits_misses_and_obeys_deadline(self):
+        ref = build.LAB + '/9'
+        active = dict(ref=ref, state='RUNNING')
+        denied = cloud.StatusUnavailable(ref, 'denied')
+        with patch.object(flow.time, 'sleep') as sleep, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(cloud.StatusUnavailable):
+                self.monitor_fetch([active, denied, denied, denied])
+            self.assertEqual(sleep.call_count, 3)
+            for times, calls in (([0., 0., 50.], 1), ([0., 0., 40., 91.], 2)):
+                sleep.reset_mock()
+                with patch.object(flow.time, 'monotonic', side_effect=times):
+                    with self.assertRaises(cloud.StatusUnavailable):
+                        self.monitor_fetch([active, denied], 90)
+                self.assertEqual(sleep.call_count, calls)
+
+    def test_confirmed_fetch_only_retries_status_reads_outside_lock(self):
+        ref = build.LAB + '/9'
+        denied = ValueError(f"Cannot access kernel '{ref}' (Permission 'kernels.get' was denied).")
+        self.api.kernels_status.side_effect = [SimpleNamespace(status='RUNNING'), denied, denied, denied,
+                                               SimpleNamespace(status='COMPLETE')]
+        args = SimpleNamespace(action='fetch', build=self.root.name, stage='screen')
+        report = dict(eligible=False, archives={k: build.sha(v) for k, v in self.files.items()})
+        def check_lock(delay):
+            if delay == 45:
+                with (self.root.parent / '.lock').open('a') as lock:
+                    flow.fcntl.flock(lock, flow.fcntl.LOCK_EX | flow.fcntl.LOCK_NB)
+        with patch.object(flow, 'RUNS', self.root.parent), patch.object(flow, 'main', side_effect=lambda *_: self.fetch()), \
+                patch.object(flow.time, 'sleep', side_effect=check_lock) as sleep, contextlib.redirect_stderr(io.StringIO()), \
+                patch('workbench.evidence.checked'), patch('workbench.evidence.review', return_value=report):
+            self.assertEqual(flow.monitor(args, 180), report)
+        self.assertEqual(build.read(self.folder / 'verified.json')['archives'], report['archives'])
+        self.assertEqual([c.args for c in sleep.call_args_list], [(45,), (2,), (6,), (45,)])
+        self.assertEqual([c.args for c in self.api.kernels_status.call_args_list], [(ref,)] * 5)
+        self.api.kernels_pull.assert_called_once()
+        self.api.kernels_output.assert_called_once()
+        self.assertFalse((self.folder / 'requested.json').exists())
+
     def test_contended_fetch_honours_deadline(self):
         with patch.object(flow.fcntl, 'flock', side_effect=BlockingIOError), \
                 patch.object(flow.time, 'monotonic', side_effect=[0., .95, 1.01]), \

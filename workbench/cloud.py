@@ -9,6 +9,12 @@ from .build import LAB, LAB_ID, LIVE, encoded, immutable, read, require, setting
 from .evidence import record, review
 
 
+class StatusUnavailable(ValueError):
+    def __init__(self, ref, error):
+        super().__init__(str(error))
+        self.ref = ref
+
+
 def client():
     from kaggle import api
     return api
@@ -48,7 +54,11 @@ def _kernel_read(api, method, name, *args, **kwargs):
                     or not (response.url or '').startswith('https://www.kaggleusercontent.com/kf/')):
                 raise
         except ValueError as exc:
-            if delay is None or not str(exc).startswith(denied):
+            if not str(exc).startswith(denied):
+                raise
+            if delay is None:
+                if method == 'kernels_status':
+                    raise StatusUnavailable(name, exc) from exc
                 raise
         time.sleep(delay)
 
