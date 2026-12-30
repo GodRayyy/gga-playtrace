@@ -35,8 +35,9 @@ python -m pip install -r requirements.txt
 | [transition-memory](https://github.com/GodRayyy/gga-playtrace/tree/experiment/transition-memory) | 遇到相似画面时回忆上次输入的结果 | 重复操作和相似画面误判 |
 | [visual-landmarks](https://github.com/GodRayyy/gga-playtrace/tree/experiment/visual-landmarks) | 在后续画面中定位规划器圈定的目标 | 目标移动后漏检，消失后误检 |
 | [finish-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/finish-inputs) | 结合正在执行的动作和实际推理时间，保护尚未完成的按键、点击和拖动 | 动作截断与额外延时 |
+| [click-verifier](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-verifier) | 画面稳定后放大局部，复核一次点击 | 改错目标和额外推理开销 |
 
-本地回归检查覆盖程序逻辑和合成样本，游戏表现需要用真实模型做配对实验。可参考 [Goodpjw2008 的多次实测](https://www.kaggle.com/code/goodpjw2008/gga-many-versions-no-clear-gain)和[官方动作时序说明](https://www.kaggle.com/competitions/generalist-gaming-agent/data)。这些实验分支独立实现了各项改动，分支名不代表已取得榜单成绩。
+本地回归检查覆盖程序逻辑和合成样本，游戏表现需要用真实模型做配对实验。可参考 [Goodpjw2008 的多次实测](https://www.kaggle.com/code/goodpjw2008/gga-many-versions-no-clear-gain)和[官方动作时序说明](https://www.kaggle.com/competitions/generalist-gaming-agent/data)。这些实验分支独立实现了各项改动，分支名不代表已取得榜单成绩。 点击复核借鉴了 [PACE](https://arxiv.org/abs/2612.17984) 的思路。
 
 ## 在 Kaggle 上运行
 
