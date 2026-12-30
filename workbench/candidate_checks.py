@@ -26,8 +26,9 @@ def replay(ns,paths):
     for x,y,gap,nsteps in product((0,20,400,980,999),(0,498,999),(0,1,23,24,25,72),range(2,7)):
         points=[(x,y)]*(nsteps-1)+[(x+gap,y)]
         assert ns.cluster(points)==(gap<=24 and nsteps in (4,5))
-        assert ns.new_point('KEEP',points) is None
-        answer=ns.new_point(f'click {x} {y}',points)
-        assert answer is None
+        items={chr(65+i):v for i,v in enumerate(points)}
+        assert ns.read_choice('X',items) is None
+        assert ns.read_choice('C A',items) is None
+        assert ns.read_choice(chr(64+nsteps),items)==points[-1]
         n+=1
     return dict(traces=traces,decisions=decisions,nearby_clicks_pixels=near,synthetic_cases=n)

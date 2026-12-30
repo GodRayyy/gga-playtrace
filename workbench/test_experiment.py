@@ -48,10 +48,12 @@ class Experiment(unittest.TestCase):
             def _view(self,frame):
                 return frame
         manager=Mock()
-        manager.generate.return_value='click 800 200'
+        manager.generate.return_value='A'
         env=dict(vars(offline._candidate()[0]),QwenAgent=Agent,MANAGER=manager)
         exec((build.HERE/'src/strategy.py').read_text(),env)
-        return SimpleNamespace(**env)
+        policy=SimpleNamespace(**env)
+        env['choice_sites']=lambda img:[(800,200,'box')]
+        return policy
 
     def test_recognize(self):
         p=self.policy()
@@ -65,10 +67,77 @@ class Experiment(unittest.TestCase):
         self.assertEqual(p.one_target([at]),at['xy'])
         for seq in ([],[at,at],[dict(at,xy=None)],[dict(at,b='right')],[dict(at,op='move')]):
             self.assertIsNone(p.one_target(seq))
-        for invalid in ('click 300 205','click 300 264','click 0 500','click 8 996',
-                        'click 300 300 and Enter','click 300 600\nclick 400 600','500,800','KEEP',None):
-            self.assertIsNone(p.new_point(invalid,[at['xy']]))
-        self.assertEqual(p.new_point('click 300 265',[at['xy']]),(300,265))
+
+    def test_marks(self):
+        p=self.policy()
+        from unittest.mock import patch
+        from PIL import Image
+        pic=Image.new('RGB',(420,320),'gray')
+        crop=(110,50,390,235)
+        c=p.Compiler(*pic.size,None,None,crop)
+        calls=[]
+        def check(frame,x,y):
+            self.assertIs(frame,pic)
+            calls.append((x,y))
+            return (x,y)==c.pix((830,530))
+        sites=[(15,42,'row'),(441,505,'box'),(420,300,'box'),(640,722,'box'),
+               (641,744,'box'),(830,530,'box'),(800,984,'box')]
+        with patch.dict(p.mark_picture.__globals__,choice_sites=lambda img:sites,underlined_link=check):
+            stamped,options=p.mark_picture(pic,crop,[(393,501)]*4,c)
+        self.assertEqual(stamped.size,(280,185))
+        self.assertNotEqual(stamped.tobytes(),pic.crop(crop).tobytes())
+        self.assertEqual(pic.getextrema(),((128,128),)*3)
+        self.assertEqual(options,{'A':(420,300),'B':(640,722)})
+        self.assertEqual(calls,[c.pix(pt)for pt in [(420,300),(640,722),(830,530)]])
+        self.assertEqual(p.read_choice(' A\n',options),(420,300))
+        self.assertEqual(p.read_choice('B',options),(640,722))
+        for word in ('','X','B A','A\nX','Z','C',None,2,'ā','b',"B!",'AB','click 420 300'):
+            self.assertIsNone(p.read_choice(word,options))
+
+    def test_no_mark(self):
+        p=self.policy()
+        bot=p.ExperimentQwen()
+        bot._other_click.__globals__['choice_sites']=lambda img:[]
+        for i in range(1,5):
+            result=self.issue(p,bot,i)
+        self.assertEqual(result,dict(x=168,y=160))
+        self.assertEqual(bot.turn_events[0]['outcome'],'empty')
+        p.MANAGER.generate.assert_not_called()
+
+    def test_panel_row(self):
+        p=self.policy()
+        img=p.np.full((220,640,3),250,p.np.uint8)
+        self.assertFalse(p.panel_marks(img))
+        img[40:142,25:608]=145
+        self.assertFalse(p.panel_marks(img))
+        img[56:70,46:210:3]=10
+        self.assertFalse(p.panel_marks(img))
+        img[113:132,80:176:3]=16
+        points=p.panel_marks(img)
+        self.assertEqual(len(points),1)
+        self.assertLess(abs(points[0][1]-126),4)
+        self.assertEqual(points[0][2],122)
+        self.assertEqual(points[0][3],'row')
+
+    def test_rectangles(self):
+        p=self.policy()
+        try:
+            import cv2
+        except (ImportError,OSError):
+            self.skipTest('Optional OpenCV')
+        im=p.Image.new('RGB',(720,400),'black')
+        for i in range(4):
+            im.paste((190,110,80),(40+i*170,60,166+i*170,180))
+        pt=im.copy()
+        p.mark_picture.__globals__['choice_sites']=p.choice_sites
+        candidates=p.choice_sites(im)
+        options=p.mark_picture(im,None,[(142,300)]*4,p.Compiler(*im.size,None,None,None))[1]
+        self.assertEqual(len(options),3)
+        for n,xy in enumerate(options.values(),1):
+            self.assertLess(abs(xy[0]*719/999-102-170*n),2)
+            self.assertLess(abs(xy[1]*399/999-120),2)
+        self.assertEqual(im.tobytes(),pt.tobytes())
+        self.assertEqual(candidates,p.choice_sites(pt))
 
     def issue(self,p,bot,n,brightness=0,pt=(400,500),mode='act',alter=None):
         from types import SimpleNamespace
@@ -124,7 +193,7 @@ class Experiment(unittest.TestCase):
             p.MANAGER.generate.assert_not_called()
 
     def test_decline_and_failure(self):
-        for outcome in ('KEEP','click 400 515','tap Enter','invalid',ValueError('test')):
+        for outcome in ('X','A B','B','KEEP','click 400 515','tap Enter','invalid',ValueError('test')):
             p=self.policy()
             bot=p.ExperimentQwen()
             if isinstance(outcome,Exception):

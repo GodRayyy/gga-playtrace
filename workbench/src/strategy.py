@@ -65,14 +65,6 @@ def underlined_link(frame,x,y):
     return False
 
 
-def single_option(text):
-    if not isinstance(text,str):
-        return
-    m=re.fullmatch(r'(?i)\s*(?:ACT\s*:\s*)?click +(\d{1,3}) +(\d{1,3})\s*',text,re.ASCII)
-    if m:
-        return tuple(map(int,m.groups()))
-
-
 def search_clicks(info):
     controls=str(info.get('controls') or '')
     words=controls+' '+str(info.get('description') or '')
@@ -110,20 +102,139 @@ def repeated_view(samples,before):
         return 'cycle3'
 
 
-def new_point(answer,previous):
-    option=single_option(answer)
-    if (option and min(option)>=7 and max(option)<=992 and previous
-            and all(max(abs(option[0]-x),abs(option[1]-y))>=65 for x,y in previous)):
-        return option
+def panel_marks(rgb):
+    h,w=rgb.shape[:2]
+    rim=np.concatenate([rgb[:3].reshape(-1,3),rgb[-3:].reshape(-1,3)])
+    bg=np.median(rim,axis=0).astype(np.int16)
+    if np.mean(np.max(np.abs(rim.astype(np.int16)-bg),axis=1)<24)<.72:
+        return []
+    import cv2
+    filled=cv2.inRange(rgb,tuple((bg-42).tolist()),tuple((bg+42).tolist()))==0
+    active=filled.mean(axis=1)>.70
+    edges=np.flatnonzero(np.diff(np.r_[0,active,0]))
+    out=[]
+    for top,bottom in edges.reshape(-1,2):
+        if top<3 or bottom>h-3 or not max(18,h*.09)<=bottom-top<h*.72:
+            continue
+        if max(filled[top-3:top].mean(),filled[bottom:bottom+3].mean())>.27:
+            continue
+        cols=np.flatnonzero(filled[top:bottom].mean(axis=0)>.65)
+        if len(cols)<.67*w:
+            continue
+        band=rgb[top:bottom]
+        lum=band.astype(np.int16).mean(axis=2)
+        typical=np.median(lum[::3,::3])
+        ink=(np.abs(lum-typical)>82)&filled[top:bottom]
+        rows=np.flatnonzero(ink.sum(axis=1)>=3)
+        if len(rows)<4 or ink.mean()>.13:
+            continue
+        lines=np.split(rows,np.flatnonzero(np.diff(rows)>2)+1)
+        for line in reversed(lines):
+            if len(line)<4 or line[-1]-line[0]>.35*len(lum):
+                continue
+            marks=np.flatnonzero(ink[line].sum(axis=0)>=1)
+            if len(marks)<12 or np.max(np.diff(marks))>max(14,.05*w):
+                continue
+            cx=float(marks[0]+marks[-1])*.5
+            cy=float(line[0]+line[-1])*.5+top
+            if cy<top+.57*len(lum):
+                break
+            out.append((2.,cx,cy,'row'))
+            break
+    return out
 
 
-OTHER_TARGET=(
-    'You play a screenshot game. Several clicks at one location left the view nearly unchanged '
-    'or toggled it back. Decide if another object would make progress. '
-    'If a tool or item is already selected, click where to use it. If repeated clicks are useful '
-    'or no safe alternative is clear, reply KEEP. Avoid links, credits, resets and quitting. '
-    'Use the magenta grid with X and Y from 0 to 999. Reply only click X Y or KEEP.'
-)
+def choice_sites(picture):
+    try:
+        import cv2
+    except (ImportError,OSError):
+        return []
+    w,h=picture.size
+    if min(h,w)<48 or max(h,w)>1024:
+        return []
+    rgb=np.asarray(picture if picture.mode=='RGB' else picture.convert('RGB'))
+    items=panel_marks(rgb)
+    grad=cv2.morphologyEx(rgb,cv2.MORPH_GRADIENT,np.ones((2,2),np.uint8))
+    r,g,b=cv2.split(grad)
+    edge=cv2.compare(cv2.max(r,cv2.max(g,b)),48,cv2.CMP_GE)
+    contours,_=cv2.findContours(edge,cv2.RETR_LIST,cv2.CHAIN_APPROX_SIMPLE)
+    bounds=[]
+    if len(contours)<3600:
+        for c in contours:
+            i,j,a,b=cv2.boundingRect(c)
+            if (min(i,j,w-i-a,h-j-b)<1 or min(a,b)<12 or a<.025*w or b<.028*h
+                    or a>.43*w or b>.48*h or not .36<a/b<=6):
+                continue
+            fill=cv2.contourArea(c)/((a-1)*(b-1))
+            if fill<.71:
+                continue
+            score=(a*b/(h*w))**.38*min(fill,1.)
+            items.append((score,i+(a-2)*.5,j+(b-2)*.5,'box'))
+            if a*b>.008*w*h and len(bounds)<100:
+                bounds.append((i,j,a,b,score))
+    return [(round(x*999/(w-1)),round(y*999/(h-1)),name)
+            for score,x,y,name in sorted(items,key=lambda p:(-p[0],p[2],p[1]))[:80]
+            if name=='row' or not any(a+2<x<a+c-2 and b+2<y<b+d-2 and
+                                     abs(a+(c-2)*.5-x)+abs(b+(d-2)*.5-y)>9 and
+                                     s>score*1.7 for a,b,c,d,s in bounds)]
+
+
+def mark_picture(frame,box,previous,compiler):
+    from PIL import ImageDraw,ImageFont
+    picture=frame.crop(box) if box else frame.copy()
+    picture=picture.convert('RGB')
+    picture.thumbnail((1024,1024))
+    w,h=picture.size
+    sites=[]
+    for x,y,kind in choice_sites(picture):
+        if min(x,y)<16 or max(x,y)>983:
+            continue
+        if any(max(abs(x-u),abs(y-v))<65 for u,v in previous):
+            continue
+        if any(abs(x-u)*(w-1)<37000 and abs(y-v)*(h-1)<36000 for u,v,_ in sites):
+            continue
+        if underlined_link(frame,*compiler.pix((x,y))):
+            continue
+        sites.append((x,y,kind))
+        if len(sites)>=8:
+            break
+    if not sites:
+        return None,{}
+    sites.sort(key=lambda c:(round(c[1]*(h-1)/15000),c[0]))
+    options={chr(65+i):(x,y) for i,(x,y,_) in enumerate(sites)}
+    draw=ImageDraw.Draw(picture)
+    try:
+        font=ImageFont.load_default(size=20)
+    except TypeError:
+        font=ImageFont.load_default()
+    for k,(u,v) in [('X',previous[-1])]+list(options.items()):
+        x,y=round(u*(w-1)/999),round(v*(h-1)/999)
+        mx=min(w-15,max(14,x))
+        my=y-24 if y>=39 else y+24
+        my=min(h-15,max(14,my))
+        color='#ff6680' if k=='X' else '#fff33c'
+        draw.line((mx,my,x,y),fill='black',width=5)
+        draw.line((mx,my,x,y),fill=color,width=3)
+        draw.ellipse((x-4,y-4,x+4,y+4),fill=color,outline='black',width=2)
+        draw.rectangle((mx-13,my-13,mx+13,my+13),fill=color,outline='black',width=2)
+        a,b,c,d=draw.textbbox((0,0),k,font=font)
+        draw.text((mx-(a+c)//2,my-(b+d)//2),k,fill='black',font=font,stroke_width=1)
+    return picture,options
+
+
+def read_choice(text,options):
+    if not isinstance(text,str):
+        return None
+    code=text.strip()
+    return options.get(code) if len(code)==1 else None
+
+
+CHOICE_RULE='Choose your next game action. Output exactly one uppercase letter.'
+
+
+def choice_text(brief,options):
+    return (brief+'\nMultiple clicks on red X failed. Choose the best yellow label or X to stay. '
+            'No links, credits, reset or quitting.\nOptions: '+', '.join([*options,'X'])+'\nLetter:')
 
 
 class ExperimentQwen(QwenAgent):
@@ -166,20 +277,17 @@ class ExperimentQwen(QwenAgent):
 
     def _other_click(self,points,el,W,H):
         info=self.choice_info
-        last=points[-1]
-        text=(self._brief(info)+'\n'+self._time(info,el)+
-              f'\nYou kept clicking near ({last[0]},{last[1]}). Choose a different object or KEEP.')
+        comp=Compiler(W,H,self.table,self.pointer,self.box)
         try:
-            ans=MANAGER.generate(OTHER_TARGET,[self._view(self.choice_frame)],text,'',18,'line')
+            pic,options=mark_picture(self.choice_frame,self.box,points,comp)
+            if not options:
+                return None,'empty'
+            brief=self._brief(info)+'\n'+self._time(info,el)
+            answer=MANAGER.generate(CHOICE_RULE,[pic],choice_text(brief,options),'',6,'line')
         except (ValueError,OSError,TimeoutError,RuntimeError):
             return None,'error'
-        option=new_point(ans,points)
-        if not option:
-            return None,'keep'
-        x,y=Compiler(W,H,self.table,self.pointer,self.box).pix(option)
-        if underlined_link(self.choice_frame,x,y):
-            return None,'link'
-        return option,'switch'
+        target=read_choice(answer,options)
+        return (target,'switch') if target else (None,'keep')
 
     def _send(self,ops,W,H,el,skey):
         point=one_target(ops) if self.mode=='act' and self.choice_info else None
@@ -197,7 +305,7 @@ class ExperimentQwen(QwenAgent):
             if state:
                 self.checked_at=el
                 alternative,outcome=self._other_click(points,el,W,H)
-                self.turn_events.append(dict(kind='decision',source='alternate-target',state=state,outcome=outcome))
+                self.turn_events.append(dict(kind='decision',source='marked-choice',state=state,outcome=outcome))
                 self.selections.clear()
                 if alternative:
                     point=alternative
