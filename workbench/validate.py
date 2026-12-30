@@ -4,6 +4,8 @@ import math
 from collections import Counter
 from pathlib import Path
 
+from .session import _lost_opener
+
 
 def _require(condition, message):
     if not condition:
@@ -24,6 +26,10 @@ def _episode(folder, cfg, row, design):
     _require(row['valid'] is True and row['coach_policy'] == 'upstream', 'invalid episode or coach policy')
     for key in ('reason', 'incidents', 'reader_lost', 'observer_failures', 'refusals', 'coach_errors'):
         _require(not row[key], key)
+    _trajectory(folder, cfg, row, design)
+
+
+def _trajectory(folder, cfg, row, design):
     for key in ('reloads', 'relaunches', 'coach_calls'):
         _require(type(row[key]) is int and row[key] >= 0, key)
     seconds, elapsed, raw = cfg['seconds'], row['elapsed'], row['raw']
@@ -76,6 +82,17 @@ def _episode(folder, cfg, row, design):
              'decision latency mismatch')
 
 
+def _excluded(folder, first, design):
+    if not folder.exists():
+        return
+    dest = folder / 'initial'
+    _require(list(folder.iterdir()) == [dest], 'unexpected excluded episode')
+    row = _read(dest / 'episode.json')
+    trace = _read(dest / 'trace.json')
+    _require(_lost_opener(first, row, trace, design.BASE), 'invalid screen recovery')
+    _trajectory(dest, first, row, design)
+
+
 def validate(folder, phase, build, design):
     folder = Path(folder)
     context = phase
@@ -85,6 +102,7 @@ def validate(folder, phase, build, design):
                  summary['metric'] == design.METRIC, 'phase, build or metric mismatch')
         jobs = list(design.schedule(phase))
         _require(jobs and _read(folder / 'jobs.json') == jobs, 'schedule mismatch')
+        _excluded(folder / 'excluded', jobs[0], design)
         rows = _read(folder / 'rows.json')
         _require(summary['complete'] is True and summary['expected'] == summary['done'] ==
                  len(rows) == len(jobs), 'incomplete phase')

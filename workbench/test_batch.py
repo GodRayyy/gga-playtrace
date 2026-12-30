@@ -430,6 +430,96 @@ class Batch(unittest.TestCase):
             check(.1)
 
 
+class OpeningRecovery(unittest.TestCase):
+    def setUp(self):
+        from . import session
+        self.session = session
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / 'screen1'
+        self.dest = self.root / 'example/base'
+        self.dest.mkdir(parents=True)
+        self.first = dict(phase='screen1', game='example', variant='base', seconds=3, seed=1)
+        self.job = dict(self.first)
+        (self.root / 'jobs.json').write_bytes(build.encoded([self.job]))
+        self.bad = dict(self.first, valid=False, coach_policy='upstream', reason='missing or unstable reader',
+                        elapsed=3., reader_lost=dict(count=1, reason='reader returned no state', at_s=2.1),
+                        reloads=1, relaunches=0, incidents=[], refusals=0, observer_failures=None, coach_errors=0)
+        self.steps = [dict(t=2., ok=True, refused=None, dropped=[dict(code='reload')])]
+        self.ready = Mock()
+        self.calls = []
+
+    def play(self, cfg, dest):
+        self.assertFalse(any(dest.iterdir()))
+        self.calls.append(dict(cfg))
+        row = dict(self.bad, **cfg)
+        (dest / 'episode.json').write_bytes(build.encoded(row))
+        (dest / 'trace.json').write_bytes(build.encoded(self.steps))
+        return row
+
+    def run_job(self):
+        play = self.session._screen_runner(self.play, self.first, 'base', self.ready)
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            result = play(self.job, self.dest)
+        return result, log.getvalue()
+
+    def test_single_recovery_preserves_both_failures_and_budget(self):
+        row, log = self.run_job()
+        self.assertFalse(row['valid'])
+        self.assertEqual(log.strip(), 'GGA_RECOVERY screen1 initial')
+        self.assertEqual(self.calls, [self.first, self.first])
+        self.ready.assert_called_once_with()
+        for f in ('trace.json', 'episode.json'):
+            self.assertEqual((self.root / 'excluded/initial' / f).read_bytes(), (self.dest / f).read_bytes())
+
+    def test_recovery_is_independent_of_scores(self):
+        for score in (0, 1, 1000, None):
+            row = dict(self.bad, raw=score, normalized=score)
+            self.assertTrue(self.session._lost_opener(self.first, row, self.steps, 'base'))
+
+    def test_wrong_failure_never_retried(self):
+        for change in (dict(valid=True), dict(phase='screen2'), dict(variant='candidate'),
+                       dict(elapsed=2.6), dict(incidents=['timeout']), dict(reloads=2),
+                       dict(observer_failures=1), dict(reason='network'), dict(reader_lost=None),
+                       dict(coach_errors=1), dict(refusals=1), dict(seed=2), dict(relaunches=1)):
+            self.assertFalse(self.session._lost_opener(self.first, dict(self.bad, **change), self.steps, 'base'))
+        for changes in (dict(t=1.), dict(ok=False), dict(dropped=[]), dict(dropped=[dict(code='other')])):
+            trace = [dict(self.steps[0], **changes)]
+            self.assertFalse(self.session._lost_opener(self.first, self.bad, trace, 'base'))
+
+    def test_never_replace_a_valid_result(self):
+        self.bad.update(valid=True, raw=0, reader_lost=None, reason='')
+        row, log = self.run_job()
+        self.assertTrue(row['valid'])
+        self.assertEqual((self.calls, log), ([self.first], ''))
+        self.ready.assert_not_called()
+
+    def test_no_recovery_after_other_work(self):
+        (self.root / 'rows.json').write_text('[]')
+        row, log = self.run_job()
+        self.assertFalse(row['valid'])
+        self.assertEqual((self.calls, log), ([self.first], ''))
+        self.ready.assert_not_called()
+
+    def test_no_recovery_for_candidate(self):
+        self.first.update(variant='new')
+        self.job.update(variant='new')
+        self.run_job()
+        self.assertEqual(len(self.calls), 1)
+        self.ready.assert_not_called()
+
+    def test_invalid_exclusion_is_rejected(self):
+        self.run_job()
+        folder = self.root / 'excluded'
+        file = folder / 'initial/episode.json'
+        file.write_bytes(build.encoded(dict(self.bad, valid=True)))
+        with self.assertRaisesRegex(ValueError, 'invalid screen recovery'):
+            validate._excluded(folder, self.first, SimpleNamespace(BASE='base'))
+        (folder / 'other').mkdir()
+        with self.assertRaisesRegex(ValueError, 'unexpected excluded'):
+            validate._excluded(folder, self.first, SimpleNamespace(BASE='base'))
+
+
 class Progress(unittest.TestCase):
     def setUp(self):
         from . import progress
@@ -448,6 +538,18 @@ class Progress(unittest.TestCase):
 
     def stream(self, lines):
         self.api.kernels_logs_stream.return_value = (dict(data=x) for x in lines)
+
+    def test_one_excluded_opening_does_not_advance_progress(self):
+        marker = 'GGA_RECOVERY screen1 initial'
+        lost = 'GGA_RESULT example base 7 False {} missing or unstable reader'
+        self.stream(self.lines[:5] + [lost, marker] + self.lines[4:])
+        current = self.check()
+        self.assertTrue(current['recovered'])
+        self.assertEqual(current['observed_results'], 1)
+        self.assertEqual(current['game_time_s'], 1.6)
+        for lines in (self.lines + [marker], self.lines[:5] + [lost, marker, lost, marker]):
+            self.stream(lines)
+            self.assertEqual(self.check()['last_marker'], 'incomplete_log')
 
     def test_redacted_progress(self):
         self.stream(['private text'] + self.lines + ['type a secret here'])
