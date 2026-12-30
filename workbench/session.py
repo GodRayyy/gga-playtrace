@@ -52,9 +52,27 @@ def _wait_with_progress(deadline, started, history):
         print('GGA_STARTUP', f'limit_s={4200 + extra * 600}', flush=True)
 
 
+def _slow_start(history, now, current):
+    if not current or not 720 <= now < 780:
+        return False
+    samples = [(t, s) for t, s in history if 0 <= now - t <= 390]
+    if len(samples) < 6 or now - samples[0][0] < 340 or any(not s for _, s in samples):
+        return False
+    samples.append((now, current))
+    if any(not 0 <= b - a <= 85 for (a, _), (b, _) in zip(samples, samples[1:])):
+        return False
+    counts = [tuple(map(int, s.split('/'))) for _, s in samples]
+    done, total = counts[-1]
+    return (total >= 30 and done * 5 <= total and all(n == total for _, n in counts)
+            and all(a <= b for (a, _), (b, _) in zip(counts, counts[1:]))
+            and all(done - a <= 1 for (t, _), (a, _) in zip(samples, counts) if now - t <= 100)
+            and (done - counts[0][0]) * 10 <= total)
+
+
 def _await_backend():
     import threading
-    deadline = time.time() - NOTEBOOK_START_TIME + 3600
+    elapsed = time.time() - NOTEBOOK_START_TIME
+    deadline = elapsed + 3600
     stop = threading.Event()
     started, history = time.monotonic(), []
     monitor = threading.Thread(target=_report_startup, args=(stop, started, time.monotonic, history), daemon=True)
@@ -63,6 +81,13 @@ def _await_backend():
     except RuntimeError:
         return MANAGER.wait_until(deadline)
     try:
+        if MANAGER.wait_until(elapsed + 720):
+            return True
+        now = int(time.monotonic() - started)
+        current = _progress_shards(globals().get('LOG'))
+        if not getattr(MANAGER, 'relaunches', 0) and _slow_start(history[:], now, current):
+            print('GGA_STARTUP slow_read', f'wait_s={now}', 'shards=' + current, flush=True)
+            raise RuntimeError('Model startup timed out after sustained slow shard reads')
         return _wait_with_progress(deadline, started, history)
     finally:
         stop.set()

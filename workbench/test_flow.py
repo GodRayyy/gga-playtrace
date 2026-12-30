@@ -304,10 +304,10 @@ class Startup(unittest.TestCase):
         self.assertEqual(stream.getvalue().splitlines(),
                          ['GGA_STARTUP wait_s=60 shards=1/10', 'GGA_STARTUP wait_s=120 shards=1/10'])
 
-    def test_single_deadline_and_cleanup(self):
+    def test_startup_checkpoint_and_cleanup(self):
         for outcome in [True, False, RuntimeError('unavailable')]:
             stop = Mock()
-            method = Mock(side_effect=[outcome])
+            method = Mock(side_effect=[outcome, outcome])
             run = self.load(MANAGER=SimpleNamespace(wait_until=method))['_await_backend']
             with patch('threading.Event', return_value=stop), patch('threading.Thread') as monitor:
                 if isinstance(outcome, Exception):
@@ -317,7 +317,52 @@ class Startup(unittest.TestCase):
                     self.assertIs(run(), outcome)
             stop.set.assert_called_once()
             monitor.return_value.join.assert_called_once()
-            method.assert_called_once_with(3603.0)
+            expected = [723.0, 3603.0] if outcome is False else [723.0]
+            self.assertEqual([c.args[0] for c in method.call_args_list], expected)
+
+    def test_slow_shard_history(self):
+        slow = self.load()['_slow_start']
+        samples = [(t, f'{t // 120}/38') for t in range(300, 721, 60)]
+        self.assertTrue(slow(samples, 720, '6/38'))
+        self.assertTrue(slow(samples[:-1], 722, '6/38'))
+        self.assertTrue(slow([(t, '0/38') for t, _ in samples], 720, '0/38'))
+        for history, now, count in [
+                (samples, 720, None), (samples, 720, '5/38'), (samples, 720, '8/38'),
+                (samples, 720, '6/39'), (samples, 720, '1/2'), ([], 720, '6/38'),
+                (samples, 719, '6/38'), (samples, 780, '6/38'), (samples[2:], 720, '6/38'),
+                (samples[:3] + samples[4:], 720, '6/38'),
+                (samples[:3] + [(480, None)] + samples[4:], 720, '6/38'),
+                (samples[:3] + [(480, '2/38')] + samples[4:], 720, '6/38'),
+                (samples[:3] + [(480, '4/40')] + samples[4:], 720, '6/38'),
+                ([(360, '1/38')] + samples[2:], 720, '6/38'),
+                ([(t, '3/38') for t, _ in samples[:-1]], 720, '6/38')]:
+            self.assertFalse(slow(history, now, count))
+
+    def test_exit_only_when_slow_and_uninterrupted(self):
+        for resets in (0, 1):
+            clock = SimpleNamespace(time=lambda: 4., monotonic=Mock(side_effect=[3., 725.]))
+            wait = Mock(side_effect=[False, True])
+            ns = self.load(MANAGER=SimpleNamespace(relaunches=resets, wait_until=wait), time=clock)
+            ns['_progress_shards'] = lambda path: '6/38'
+            stopped = Mock()
+            out = io.StringIO()
+            with patch('threading.Event', return_value=stopped), patch('threading.Thread') as monitor:
+                def record():
+                    history = monitor.call_args.kwargs['args'][-1]
+                    history.extend((t, f'{t // 120}/38') for t in range(300, 721, 60))
+                monitor.return_value.start.side_effect = record
+                with contextlib.redirect_stdout(out):
+                    if resets:
+                        self.assertTrue(ns['_await_backend']())
+                        self.assertEqual(wait.call_count, 2)
+                        self.assertEqual(out.getvalue(), '')
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'sustained slow shard reads'):
+                            ns['_await_backend']()
+                        wait.assert_called_once_with(723.)
+                        self.assertEqual(out.getvalue(), 'GGA_STARTUP slow_read wait_s=722 shards=6/38\n')
+            stopped.set.assert_called_once()
+            monitor.return_value.join.assert_called_once_with(timeout=1)
 
     def test_monitor_optional(self):
         method = Mock(return_value=True)
