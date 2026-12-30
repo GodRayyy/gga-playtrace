@@ -85,23 +85,6 @@ def cluster(points):
     return 4<=len(points)<=5 and all(max(v)-min(v)<=24 for v in zip(*points))
 
 
-def repeated_view(samples,before):
-    if len(samples) not in (3,4) or any(v is None for v in samples):
-        return
-    a,b,c=samples[-3:]
-    if a.shape!=b.shape or a.shape!=c.shape:
-        return
-    step1,step2=float(np.abs(a-b).mean()),float(np.abs(c-b).mean())
-    if max(step1,step2)<=.0004 and before is not None and a.shape==before.shape:
-        if float(np.abs(a-before).mean())<=.0004:
-            return 'quiet'
-    if min(step1,step2)>=.002 and float(np.abs(c-a).mean())<.0004:
-        return 'cycle'
-    if (len(samples)==4 and samples[0].shape==c.shape and min(step1,step2)>=.002
-            and float(np.abs(c-samples[0]).mean())<.0004):
-        return 'cycle3'
-
-
 def panel_marks(rgb):
     h,w=rgb.shape[:2]
     rim=np.concatenate([rgb[:3].reshape(-1,3),rgb[-3:].reshape(-1,3)])
@@ -179,8 +162,7 @@ def choice_sites(picture):
                                      s>score*1.7 for a,b,c,d,s in bounds)]
 
 
-def mark_picture(frame,box,previous,compiler):
-    from PIL import ImageDraw,ImageFont
+def single_site(frame,box,previous,compiler):
     picture=frame.crop(box) if box else frame.copy()
     picture=picture.convert('RGB')
     picture.thumbnail((1024,1024))
@@ -196,123 +178,130 @@ def mark_picture(frame,box,previous,compiler):
         if underlined_link(frame,*compiler.pix((x,y))):
             continue
         sites.append((x,y,kind))
-        if len(sites)>=8:
-            break
-    if not sites:
-        return None,{}
-    sites.sort(key=lambda c:(round(c[1]*(h-1)/15000),c[0]))
-    options={chr(65+i):(x,y) for i,(x,y,_) in enumerate(sites)}
-    draw=ImageDraw.Draw(picture)
-    try:
-        font=ImageFont.load_default(size=20)
-    except TypeError:
-        font=ImageFont.load_default()
-    for k,(u,v) in [('X',previous[-1])]+list(options.items()):
-        x,y=round(u*(w-1)/999),round(v*(h-1)/999)
-        mx=min(w-15,max(14,x))
-        my=y-24 if y>=39 else y+24
-        my=min(h-15,max(14,my))
-        color='#ff6680' if k=='X' else '#fff33c'
-        draw.line((mx,my,x,y),fill='black',width=5)
-        draw.line((mx,my,x,y),fill=color,width=3)
-        draw.ellipse((x-4,y-4,x+4,y+4),fill=color,outline='black',width=2)
-        draw.rectangle((mx-13,my-13,mx+13,my+13),fill=color,outline='black',width=2)
-        a,b,c,d=draw.textbbox((0,0),k,font=font)
-        draw.text((mx-(a+c)//2,my-(b+d)//2),k,fill='black',font=font,stroke_width=1)
-    return picture,options
+        if len(sites)>1:
+            return
+    if sites:
+        return sites[0][:2]
 
 
-def read_choice(text,options):
-    if not isinstance(text,str):
-        return None
-    code=text.strip()
-    return options.get(code) if len(code)==1 else None
+def same_area(a,b):
+    return max(abs(a[0]-b[0]),abs(a[1]-b[1]))<=24
 
 
-CHOICE_RULE='Choose your next game action. Output exactly one uppercase letter.'
-
-
-def choice_text(brief,options):
-    return (brief+'\nMultiple clicks on red X failed. Choose the best yellow label or X to stay. '
-            'No links, credits, reset or quitting.\nOptions: '+', '.join([*options,'X'])+'\nLetter:')
+def remote_ink(then,now,point,view):
+    from PIL import ImageChops
+    if then.size!=now.size:
+        return False
+    w,h=now.size
+    x,y=point
+    if not (0<=x<w and 0<=y<h):
+        return False
+    mask=ImageChops.difference(then.convert('L'),now.convert('L')).point([0]*36+[255]*220)
+    bounds=mask.getbbox()
+    if not bounds:
+        return False
+    a,b,c,d=bounds
+    left,top,right,bottom=view or (0,0,w,h)
+    if not (0<=left<=a<c<=right<=w and 0<=top<=b<d<=bottom<=h):
+        return False
+    if (c-a>max(32,w*.07) or d-b>max(24,h*.07) or
+            a-18<=x<c+18 and b-18<=y<d+18):
+        return False
+    return 10<=mask.crop(bounds).histogram()[255]<=max(64,.001*w*h)
 
 
 class ExperimentQwen(QwenAgent):
     def _new_game(self):
         super()._new_game()
         self.turn_events=[]
-        self.selections=deque(maxlen=4)
-        self.last_choice=None
-        self.checked_at=-100.
-        self.choice_previous=self.choice_frame=None
-        self.choice_info=getattr(self,'choice_info',None)
+        self.quiet_clicks=deque(maxlen=3)
+        self.last_try=-100.
+        self.issued=self.landing=self.response=None
+        self.trial_frame=None
+        self.trial_info=getattr(self,'trial_info',None)
 
     def _step(self,obs,tools):
         self.turn_events=[]
+        prior,self.issued=self.issued,None
+        self.landing=None
         info=getattr(obs,'info',None) or {}
-        previous,self.last_choice=self.last_choice,None
-        self.choice_info=info if search_clicks(info) else None
-        if (not self.choice_info or not previous or
-                not read_click(getattr(obs,'last_action',None) or {},getattr(obs,'frame',None),
-                               getattr(obs,'held',None) or {},getattr(obs,'program_left_s',0.) or 0.,
-                               getattr(obs,'program',None) or ()) or
-                not .19<=float(obs.elapsed_s)-previous[0]<=4.81):
-            self.selections.clear()
-            previous=None
-        self.choice_previous=previous
-        self.choice_frame=None
+        held=getattr(obs,'held',None) or {}
+        if (prior and .19<=float(obs.elapsed_s)-prior[0]<=4.81 and held.get('pointer')==list(prior[3]) and
+                read_click(getattr(obs,'last_action',None) or {},getattr(obs,'frame',None),held,
+                           getattr(obs,'program_left_s',0.) or 0.,getattr(obs,'program',None) or ())):
+            self.landing=prior
+        self.trial_info=info if search_clicks(info) else None
+        self.trial_frame=None
         try:
             return super()._step(obs,tools)
         finally:
-            self.choice_previous=self.choice_frame=self.choice_info=None
+            self.trial_frame=self.trial_info=self.landing=None
 
     def _update_crop(self,frame,W,H):
         super()._update_crop(frame,W,H)
-        self.choice_frame=frame
-        prior=self.choice_previous
-        if prior and prior[1]==self.box and prior[3]==self.game_epoch:
-            self.selections.append((prior[2],self.prev_small,prior[4]))
+        prior=self.landing
+        if (self.trial_info and frame.size==(W,H) and prior and prior[1]==self.game_epoch
+                and prior[2]==self.box and self.frames):
+            self.trial_frame=frame
         else:
-            self.selections.clear()
+            self.quiet_clicks.clear()
+            self.response=None
+            self.landing=None
+            if self.trial_info and frame.size==(W,H):
+                self.trial_frame=frame
 
-    def _other_click(self,points,el,W,H):
-        info=self.choice_info
-        comp=Compiler(W,H,self.table,self.pointer,self.box)
-        try:
-            pic,options=mark_picture(self.choice_frame,self.box,points,comp)
-            if not options:
-                return None,'empty'
-            brief=self._brief(info)+'\n'+self._time(info,el)
-            answer=MANAGER.generate(CHOICE_RULE,[pic],choice_text(brief,options),'',6,'line')
-        except (ValueError,OSError,TimeoutError,RuntimeError):
-            return None,'error'
-        target=read_choice(answer,options)
-        return (target,'switch') if target else (None,'keep')
+    def _try_point(self,point,el,W,H):
+        prior=self.landing
+        ready,self.response=self.response,None
+        if not prior:
+            return
+        _,_,view,actual,old,target,attempt=prior
+        frame=self.trial_frame
+        steady=self.frames[-2][1]==self.frames[-1][1] if len(self.frames)>=2 else False
+        if attempt:
+            self.quiet_clicks.clear()
+            if steady and same_area(old,point) and attempt<4:
+                self.response=frame,prior
+            return
+        if ready:
+            before,sent=ready
+            if (same_area(sent[4],old) and same_area(sent[4],point) and sent[2]==view and
+                    remote_ink(before,frame,sent[3],view) and not underlined_link(frame,*sent[3])):
+                self.quiet_clicks.clear()
+                return sent[5],sent[6]+1
+        if not steady:
+            self.quiet_clicks.clear()
+            return
+        self.quiet_clicks.append(old)
+        recent=[*self.quiet_clicks,point]
+        if el-self.last_try>=3. and cluster(recent):
+            self.quiet_clicks.clear()
+            self.last_try=el
+            comp=Compiler(W,H,self.table,self.pointer,self.box)
+            target=single_site(frame,self.box,recent,comp)
+            if target:
+                return target,1
 
     def _send(self,ops,W,H,el,skey):
-        point=one_target(ops) if self.mode=='act' and self.choice_info else None
-        if (point and len(self.selections)>=3 and self.choice_frame is not None
-                and self.choice_frame.size==(W,H) and el-self.checked_at>=3.
-                and (self.choice_info.get('remaining_s') is None or float(self.choice_info['remaining_s'])>=2.)
-                and self.table.has('click')):
-            samples=list(self.selections)
-            points=[xy for xy,_,_ in samples]+[point]
-            if len(samples)==4 and not cluster(points):
-                samples,points=samples[1:],points[1:]
-            state=None
-            if cluster(points):
-                state=repeated_view([pic for _,pic,_ in samples],samples[-3][2])
-            if state:
-                self.checked_at=el
-                alternative,outcome=self._other_click(points,el,W,H)
-                self.turn_events.append(dict(kind='decision',source='marked-choice',state=state,outcome=outcome))
-                self.selections.clear()
-                if alternative:
-                    point=alternative
-                    ops=[dict(ops[0],xy=point)]
+        point=one_target(ops) if self.mode=='act' and self.trial_info and self.trial_frame is not None else None
+        attempt=0
+        if (point and self.table.has('click') and
+                (self.trial_info.get('remaining_s') is None or float(self.trial_info['remaining_s'])>=1.)):
+            try:
+                decision=self._try_point(point,el,W,H)
+            except (ValueError,RuntimeError,OSError):
+                decision=None
+            if decision:
+                target,attempt=decision
+                ops=[dict(ops[0],xy=target)]
+                self.turn_events.append(dict(kind='decision',source='single-site',attempt=attempt))
+        else:
+            self.response=None
+            self.quiet_clicks.clear()
         action=super()._send(ops,W,H,el,skey)
         if point and action.tool=='click' and action.params.get('button','left')=='left':
-            self.last_choice=el,self.box,point,self.game_epoch,self.prev_small
+            pos=action.params['x'],action.params['y']
+            self.issued=el,self.game_epoch,self.box,pos,point,one_target(ops),attempt
         return action
 
 

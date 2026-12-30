@@ -26,30 +26,22 @@ class Experiment(unittest.TestCase):
             reviewed_panel(doc, bad)
 
     def policy(self):
-        from unittest.mock import Mock
         from types import SimpleNamespace
         class Agent(offline.RecordedAgent):
             def _new_game(self):
                 super()._new_game()
                 self.game_epoch=getattr(self,'game_epoch',0)+1
+                self.frames=[]
             def _update_crop(self,frame,w,h):
                 pass
             def _step(self,obs,tools):
                 if getattr(obs,'reset',False):
                     self._new_game()
                 self.mode=obs.mode
-                self.prev_small=obs.sample
                 self._update_crop(obs.pic,*obs.pic.size)
+                self.frames.append((obs.elapsed_s,obs.pic.tobytes()))
                 return self._send(obs.commands,*obs.pic.size,obs.elapsed_s,None),0.
-            def _brief(self,info):
-                return str(info.get('controls'))
-            def _time(self,info,el):
-                return str(el)
-            def _view(self,frame):
-                return frame
-        manager=Mock()
-        manager.generate.return_value='A'
-        env=dict(vars(offline._candidate()[0]),QwenAgent=Agent,MANAGER=manager)
+        env=dict(vars(offline._candidate()[0]),QwenAgent=Agent)
         exec((build.HERE/'src/strategy.py').read_text(),env)
         policy=SimpleNamespace(**env)
         env['choice_sites']=lambda img:[(800,200,'box')]
@@ -68,42 +60,6 @@ class Experiment(unittest.TestCase):
         for seq in ([],[at,at],[dict(at,xy=None)],[dict(at,b='right')],[dict(at,op='move')]):
             self.assertIsNone(p.one_target(seq))
 
-    def test_marks(self):
-        p=self.policy()
-        from unittest.mock import patch
-        from PIL import Image
-        pic=Image.new('RGB',(420,320),'gray')
-        crop=(110,50,390,235)
-        c=p.Compiler(*pic.size,None,None,crop)
-        calls=[]
-        def check(frame,x,y):
-            self.assertIs(frame,pic)
-            calls.append((x,y))
-            return (x,y)==c.pix((830,530))
-        sites=[(15,42,'row'),(441,505,'box'),(420,300,'box'),(640,722,'box'),
-               (641,744,'box'),(830,530,'box'),(800,984,'box')]
-        with patch.dict(p.mark_picture.__globals__,choice_sites=lambda img:sites,underlined_link=check):
-            stamped,options=p.mark_picture(pic,crop,[(393,501)]*4,c)
-        self.assertEqual(stamped.size,(280,185))
-        self.assertNotEqual(stamped.tobytes(),pic.crop(crop).tobytes())
-        self.assertEqual(pic.getextrema(),((128,128),)*3)
-        self.assertEqual(options,{'A':(420,300),'B':(640,722)})
-        self.assertEqual(calls,[c.pix(pt)for pt in [(420,300),(640,722),(830,530)]])
-        self.assertEqual(p.read_choice(' A\n',options),(420,300))
-        self.assertEqual(p.read_choice('B',options),(640,722))
-        for word in ('','X','B A','A\nX','Z','C',None,2,'ā','b',"B!",'AB','click 420 300'):
-            self.assertIsNone(p.read_choice(word,options))
-
-    def test_no_mark(self):
-        p=self.policy()
-        bot=p.ExperimentQwen()
-        bot._other_click.__globals__['choice_sites']=lambda img:[]
-        for i in range(1,5):
-            result=self.issue(p,bot,i)
-        self.assertEqual(result,dict(x=168,y=160))
-        self.assertEqual(bot.turn_events[0]['outcome'],'empty')
-        p.MANAGER.generate.assert_not_called()
-
     def test_panel_row(self):
         p=self.policy()
         img=p.np.full((220,640,3),250,p.np.uint8)
@@ -119,92 +75,6 @@ class Experiment(unittest.TestCase):
         self.assertEqual(points[0][2],122)
         self.assertEqual(points[0][3],'row')
 
-    def test_rectangles(self):
-        p=self.policy()
-        try:
-            import cv2
-        except (ImportError,OSError):
-            self.skipTest('Optional OpenCV')
-        im=p.Image.new('RGB',(720,400),'black')
-        for i in range(4):
-            im.paste((190,110,80),(40+i*170,60,166+i*170,180))
-        pt=im.copy()
-        p.mark_picture.__globals__['choice_sites']=p.choice_sites
-        candidates=p.choice_sites(im)
-        options=p.mark_picture(im,None,[(142,300)]*4,p.Compiler(*im.size,None,None,None))[1]
-        self.assertEqual(len(options),3)
-        for n,xy in enumerate(options.values(),1):
-            self.assertLess(abs(xy[0]*719/999-102-170*n),2)
-            self.assertLess(abs(xy[1]*399/999-120),2)
-        self.assertEqual(im.tobytes(),pt.tobytes())
-        self.assertEqual(candidates,p.choice_sites(pt))
-
-    def issue(self,p,bot,n,brightness=0,pt=(400,500),mode='act',alter=None):
-        from types import SimpleNamespace
-        f=n*12
-        obs=SimpleNamespace(mode=mode,elapsed_s=f/20,frame=f,pic=p.Image.new('RGB',(420,320)),
-            info=dict(controls='Click an object.'),commands=[dict(op='click',xy=pt,b='left')],
-            sample=p.np.full((20,40),brightness,dtype=p.np.float32),
-            last_action=dict(tool='click',frame=f,ok=True)if n>1 else {})
-        if alter:
-            alter(obs)
-        out,_=bot._step(obs,[])
-        self.assertIsNone(bot.choice_frame)
-        self.assertIsNone(bot.choice_info)
-        return out.params
-
-    def test_three_confirmed_before_intervention(self):
-        p=self.policy()
-        bot=p.ExperimentQwen()
-        for n in range(1,4):
-            self.assertEqual(self.issue(p,bot,n),dict(x=168,y=160))
-        p.MANAGER.generate.assert_not_called()
-        self.assertEqual(self.issue(p,bot,4),dict(x=336,y=64))
-        self.assertEqual(len(bot.turn_events),1)
-        evt,=bot.turn_events
-        self.assertEqual((evt['state'],evt['outcome']),('quiet','switch'))
-        for n in range(5,9):
-            self.issue(p,bot,n)
-        self.assertEqual(p.MANAGER.generate.call_count,1)
-        bot._new_game()
-        self.assertFalse(bot.selections)
-        self.assertIsNone(bot.last_choice)
-        self.assertLess(bot.checked_at,0.)
-
-    def test_cycle(self):
-        for values,state in [([1,0,1,0],'cycle'),([1,0,.4,.7,0],'cycle3')]:
-            p=self.policy()
-            bot=p.ExperimentQwen()
-            for n,value in enumerate(values,1):
-                self.issue(p,bot,n,value)
-            self.assertEqual(bot.turn_events[0]['state'],state)
-            self.assertEqual(p.MANAGER.generate.call_count,1)
-
-    def test_no_switch(self):
-        for alter in (lambda o:o.last_action.update(dropped=['reload']),lambda o:o.last_action.update(ok=False),
-                      lambda o:o.last_action.update(frame=9),lambda o:o.last_action.update(error='refused'),
-                      lambda o:o.info.update(controls='Hold to charge and click'),
-                      lambda o:setattr(o,'program_left_s',.12),lambda o:setattr(o,'mode','turn'),
-                      lambda o:setattr(o,'held',{'keys':['k']}),lambda o:o.commands[0].update(xy=(425,500))):
-            p=self.policy()
-            bot=p.ExperimentQwen()
-            for n in range(1,5):
-                self.issue(p,bot,n,alter=alter if n==3 else None)
-            p.MANAGER.generate.assert_not_called()
-
-    def test_decline_and_failure(self):
-        for outcome in ('X','A B','B','KEEP','click 400 515','tap Enter','invalid',ValueError('test')):
-            p=self.policy()
-            bot=p.ExperimentQwen()
-            if isinstance(outcome,Exception):
-                p.MANAGER.generate.side_effect=outcome
-            else:
-                p.MANAGER.generate.return_value=outcome
-            for n in range(1,5):
-                result=self.issue(p,bot,n)
-            self.assertEqual(result,dict(x=168,y=160))
-            self.assertEqual(bot.turn_events[0]['outcome'],'error' if isinstance(outcome,Exception) else 'keep')
-
     def test_landing(self):
         p=self.policy()
         f=48
@@ -217,27 +87,126 @@ class Experiment(unittest.TestCase):
         self.assertFalse(p.read_click(seen,f,dict(held,pointer=[65,32]),.1,program))
         self.assertFalse(p.read_click(seen,f,held,.1,[dict(program[0],y=64),program[1]]))
 
-    def test_initial_change(self):
+    def test_rectangles(self):
         p=self.policy()
-        bot=p.ExperimentQwen()
-        for n,value in enumerate((.55,.3,.3,.3),1):
-            self.issue(p,bot,n,value)
-        p.MANAGER.generate.assert_not_called()
-        self.issue(p,bot,5,.3)
-        self.assertEqual(bot.turn_events[0]['state'],'quiet')
-        for n in range(1,9):
-            self.issue(p,bot,n+5,.3+n*.001)
-        self.assertEqual(p.MANAGER.generate.call_count,1)
+        try:
+            import cv2
+        except (ImportError,OSError):
+            self.skipTest('Optional OpenCV')
+        p.single_site.__globals__['choice_sites']=p.choice_sites
+        img=p.Image.new('RGB',(720,400),'black')
+        c=p.Compiler(*img.size,None,None,None)
+        for i in range(2):
+            img.paste((190,110,80),(40+i*170,60,166+i*170,180))
+        pt=img.copy()
+        m=p.single_site(img,None,[(142,300)]*4,c)
+        x,y=c.pix(m)
+        self.assertLess(abs(x-272),2)
+        self.assertLess(abs(y-120),2)
+        self.assertIsNone(p.single_site(img,None,[(525,600)]*4,c))
+        self.assertEqual(img.tobytes(),pt.tobytes())
 
-    def test_first_observation_restarts_game(self):
+    def issue(self,p,bot,n,ink=0,xy=(400,500),alter=None):
+        from types import SimpleNamespace
+        f=n*12
+        pt=list(bot.issued[3]) if bot.issued else None
+        img=p.Image.new('RGB',(420,320))
+        if ink:
+            img.paste((255,255,255),(24+ink*4,110,28+ink*4,115))
+        o=SimpleNamespace(mode='act',elapsed_s=f/20,frame=f,pic=img,
+            info=dict(controls='Click an object.'),commands=[dict(op='click',xy=xy,b='left')],
+            held=dict(pointer=pt),last_action=dict(tool='click',frame=f,ok=True) if n>1 else {})
+        if alter:
+            alter(o)
+        action,_=bot._step(o,[])
+        self.assertIsNone(bot.trial_frame)
+        self.assertIsNone(bot.trial_info)
+        self.assertIsNone(bot.landing)
+        return action.params
+
+    def test_counter(self):
+        p=self.policy()
+        a=p.Image.new('RGB',(420,320))
+        self.assertFalse(p.remote_ink(a,a,(20,40),None))
+        for box,valid in (((32,32,35,36),True),((34,32,35,33),False),
+                          ((45,31,132,60),False),((180,171,186,188),False),
+                          ((0,0,12,10),False),((40,40,70,60),False)):
+            b=a.copy()
+            b.paste((205,205,200),box)
+            self.assertEqual(p.remote_ink(a,b,(183,175),(20,20,381,310)),valid)
+            self.assertFalse(p.remote_ink(b,a,(box[0],box[1]),None))
+        self.assertFalse(p.remote_ink(a,b,(420,1),None))
+        self.assertFalse(p.remote_ink(a,b.crop((0,0,220,64)),(10,10),None))
+
+    def test_unique_only(self):
+        p=self.policy()
+        frame=p.Image.new('RGB',(420,320))
+        c=p.Compiler(*frame.size,None,None,None)
+        g=p.single_site.__globals__
+        eligible=(800,200,'row')
+        near=[(802,204,'box'),(401,503,'box'),(998,100,'box')]
+        g['choice_sites']=lambda f:[eligible,*near]
+        self.assertEqual(p.single_site(frame,None,[(400,500)]*4,c),eligible[:2])
+        for options in ([],near[1:],[eligible,(100,100,'box')]):
+            g['choice_sites']=lambda f:options
+            self.assertIsNone(p.single_site(frame,None,[(400,500)]*4,c))
+        g['choice_sites']=lambda f:[eligible]
+        g['underlined_link']=lambda *args:True
+        self.assertIsNone(p.single_site(frame,None,[(400,500)]*4,c))
+
+    def test_capped_response(self):
         p=self.policy()
         bot=p.ExperimentQwen()
-        reset=lambda o:setattr(o,'reset',True)
-        for i in range(1,5):
-            self.issue(p,bot,i,alter=reset if i==1 else None)
-        self.assertEqual(p.MANAGER.generate.call_count,1)
-        self.assertEqual(bot.turn_events[0]['state'],'quiet')
-        self.issue(p,bot,5,alter=reset)
-        self.assertFalse(bot.selections)
-        self.assertEqual(bot.last_choice[0],3.)
-        self.assertIsNone(bot.choice_info)
+        normal=dict(x=168,y=160)
+        other=dict(x=336,y=64)
+        for i in range(1,13):
+            ink=max(0,(i-4)//2)
+            use=4<=i<=10 and i%2==0
+            obs=self.issue(p,bot,i,ink)
+            self.assertEqual(obs,other if use else normal)
+            self.assertEqual(bot.turn_events,[dict(kind='decision',source='single-site',attempt=i//2-1)] if use else [])
+        bot._new_game()
+        self.assertEqual(len(bot.quiet_clicks),0)
+        self.assertIsNone(bot.response)
+        self.assertIsNone(bot.issued)
+        self.assertLess(bot.last_try,0.)
+
+    def test_exclude_interruptions(self):
+        p=self.policy()
+        for modify in (lambda o:o.last_action.update(ok=False),lambda o:o.last_action.update(frame=o.frame-1),
+                       lambda o:o.last_action.update(notice='changed'),lambda o:o.last_action.update(replaced=True),
+                       lambda o:o.last_action.update(error='refused'),lambda o:o.held.update(pointer=[0,0]),
+                       lambda o:o.last_action.update(dropped=[{}]),lambda o:o.held.update(keys=['a']),
+                       lambda o:o.info.update(controls='Hold to charge, click to fire.'),
+                       lambda o:setattr(o,'elapsed_s',15.),lambda o:setattr(o,'mode','turn'),
+                       lambda o:setattr(o,'reset',True),lambda o:setattr(o,'program_left_s',.1),
+                       lambda o:o.info.update(remaining_s=.4)):
+            for index in (4,5,6):
+                bot=p.ExperimentQwen()
+                for n in range(1,7):
+                    self.issue(p,bot,n,int(n==6),alter=modify if index==n else None)
+                    if n>=index:
+                        self.assertFalse(bot.turn_events)
+
+    def test_choose_different(self):
+        p=self.policy()
+        for detour in [3,4,5,6]:
+            bot=p.ExperimentQwen()
+            for n in range(1,7):
+                self.issue(p,bot,n,int(n==6),xy=(425,500) if n==detour else (400,500))
+                if n>=detour:
+                    self.assertFalse(bot.turn_events)
+
+    def test_no_change(self):
+        p=self.policy()
+        bot=p.ExperimentQwen()
+        for n in range(1,9):
+            self.issue(p,bot,n)
+            self.assertEqual(bool(bot.turn_events),n==4)
+
+    def test_reset_on_first_observation(self):
+        p=self.policy()
+        bot=p.ExperimentQwen()
+        for n in range(1,5):
+            self.issue(p,bot,n,alter=(lambda o:setattr(o,'reset',True)) if n==1 else None)
+            self.assertEqual(bool(bot.turn_events),n==4)
