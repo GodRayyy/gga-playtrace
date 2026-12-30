@@ -8,6 +8,7 @@ import tokenize
 from pathlib import Path
 from types import ModuleType
 
+from . import variant
 from .upstream import RUNTIME, base_cells, lab_cells, script
 
 HERE = Path(__file__).resolve().parent
@@ -23,7 +24,7 @@ RUNS = BOOK / 'playtrace'
 AGENT = CONFIG.get('agent_python', sys.executable)
 BASE_SHA = '6e69338b1854d176276c14ae0f48e68020de2b9abc4a808c2f47cb006844d2b2'
 STAGES = ('screen', 'blind', 'long')
-PARTS = ('recall', 'agent', 'policy', 'navigation', 'link_guard')
+PARTS = variant.PARTS
 
 
 def require(value, message):
@@ -109,21 +110,29 @@ def assemble(trial):
                 f'Practice-only information in {name}')
     core = {k: s for k, s in base.items() if k not in ('select', 'oz33')}
     require(all(s == lab[k] for k, s in core.items() if k != 'oz6'), 'Lab and release cores differ')
-    release = dict(core, **current, select='Agent=LinkRecallAgent\n', oz33=base['oz33'])
+    agent = variant.agent_name(PARTS)
+    release = dict(core, **current, select=f'Agent={agent}\n', oz33=base['oz33'])
     candidate = code_hash(release)
     meta = dict(kernelspec=dict(display_name='Python 3 (ipykernel)', language='python', name='python3'),
                 provenance=read(RUNTIME / 'credits.json'))
     meta['provenance']['license_text'] = (RUNTIME / 'Apache-2.0.txt').read_text()
-    meta['provenance']['changes'] += ' Git workbench based on V6.6.2. Candidate ' + candidate[:12] + '.'
+    if PARTS == variant.SINGLE:
+        provenance = meta['provenance']
+        provenance['changes'] = provenance['changes'].split(' Sample solvers')[0] + (
+            ' Sample solvers unchanged. The experiment uses one strategy module on the V6.2 core. ' + candidate[:12])
+        provenance['role'] = 'candidate'
+        provenance['original_license'] = (ROOT / 'LICENSE').read_text()
+    else:
+        meta['provenance']['changes'] += ' Git workbench based on V6.6.2. Candidate ' + candidate[:12] + '.'
     cold = {k: s for k, s in lab.items() if k in core or k in ('gpu_probe', 'jam')}
     session = (HERE / 'session.py').read_text()
     cfg = settings()
     key = sha(encoded([cold, session, {k: v for k, v in cfg.items() if k not in ('id', 'id_no')}]))
     test = 'wb_' + candidate[:12]
-    hot = dict(current, design=lab['design'].replace("TEST='v662'", f'TEST={test!r}'),
-               benchmark=lab['benchmark'].replace('v662-results', 'gga-playtrace').replace('V662_', 'GGA_'))
+    hot = dict(current, design=variant.scoring(lab['design'], test, PARTS),
+               benchmark=variant.benchmark(lab['benchmark'], PARTS).replace('v662-results', 'gga-playtrace').replace('V662_', 'GGA_'))
     panel = design_module(hot['design'])
-    require(panel.TEST == test and panel.BASE == 'v62' and 'TEST:LinkRecallAgent' in hot['benchmark'],
+    require(panel.TEST == test and panel.BASE == 'v62' and ('TEST:' + agent) in hot['benchmark'],
             'Review benchmark arms')
     build = sha(encoded([SLUG, key, candidate, hot, trial]))[:20]
     identity = dict(build=build, trial=trial, candidate=candidate, baseline=BASE_SHA, base_ref=CONFIG.get('base_ref'),

@@ -30,7 +30,7 @@ class Workbench(unittest.TestCase):
         self.assertEqual(self.info['candidate'], other['candidate'])
         self.assertEqual(self.info['runtime'], other['runtime'])
         release = build.sources(self.release)
-        self.assertEqual(release['select'].strip(), 'Agent=LinkRecallAgent')
+        self.assertEqual(release['select'].strip(), 'Agent=' + build.variant.agent_name(build.PARTS))
         self.assertTrue(set(release).isdisjoint({'jam', 'design', 'benchmark', 'evaluate'}))
         for name in build.PARTS:
             self.assertEqual(release[name], self.payload[2][name])
@@ -170,7 +170,7 @@ def check_grade(stage):
             phases = {}
             for p in self.panel.PHASES:
                 if p.startswith(kind):
-                    phases[p] = [dict(job, valid=True, events={'recall': 1} if job['variant'] != 'v62' else {},
+                    phases[p] = [dict(job, valid=True, events={sorted(self.panel.ACTIONS)[0]: 1} if job['variant'] != 'v62' else {},
                                       first_hash='a', actions=10, wait_s=0, p95_s=.1, reloads=0,
                                       raw=self.panel.REFS[job['game']][1] if job['variant'] != 'v62' else 0)
                                  for job in self.panel.schedule(p)]

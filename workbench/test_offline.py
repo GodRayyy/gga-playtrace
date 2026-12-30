@@ -27,10 +27,10 @@ class TestOffline(unittest.TestCase):
             return data
 
         with patch.object(Path, 'read_bytes', read):
-            return offline.run()
+            return offline.legacy_regression()
 
     def test_replay(self):
-        result = json.loads(json.dumps(offline.run(), allow_nan=False))
+        result = json.loads(json.dumps(offline.legacy_regression(), allow_nan=False))
         self.assertFalse(result['model_inference'])
         self.assertEqual(set(result['source_sha256']), set(offline.SOURCES))
         if offline._fixtures() is None:
@@ -42,7 +42,7 @@ class TestOffline(unittest.TestCase):
 
     def test_synthetic(self):
         with self.config(), patch.object(offline, '_replay', side_effect=AssertionError):
-            result = offline.run()
+            result = offline.legacy_regression()
         self.assertEqual(result['mode'], 'synthetic')
         self.assertEqual(result['replay'], {'traces': 0})
         self.assertFalse(result['model_inference'])
@@ -53,18 +53,18 @@ class TestOffline(unittest.TestCase):
         for value in (None, '', ' ', False):
             with self.subTest(value=value), self.config(fixtures=value):
                 with self.assertRaisesRegex(ValueError, 'directory path'):
-                    offline.run()
+                    offline.legacy_regression()
 
     def test_missing_data(self):
         with self.config(fixtures='missing-fixtures'):
             self.assertEqual(offline._fixtures()[0], offline.HERE.parent / 'missing-fixtures' / offline.FIXTURES[0])
             with self.assertRaises(FileNotFoundError):
-                offline.run()
+                offline.legacy_regression()
 
     def test_changed_data(self):
         with self.config(fixtures='workbench'), patch.object(offline, 'FIXTURES', (Path('offline.py'),)):
             with self.assertRaisesRegex(ValueError, 'fixtures changed'):
-                offline.run()
+                offline.legacy_regression()
 
     def test_link(self):
         for mode in (True, False):

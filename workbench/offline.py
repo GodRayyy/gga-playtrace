@@ -16,7 +16,12 @@ from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE.parent / '.playtrace.json'
-SOURCES = ('recall', 'agent', 'policy', 'navigation', 'link_guard')
+if __package__:
+    from . import variant
+else:
+    import variant
+
+SOURCES = variant.LEGACY
 FIXTURES = tuple(
     Path(folder) / 'gpu' / (name + '.zip')
     for folder, names in (
@@ -256,7 +261,7 @@ def _synthetic(ns):
     return dict(recall=_scenarios(ns, image), navigation=2, link=2)
 
 
-def run():
+def legacy_regression():
     paths = _fixtures()
     ns, hashes = _candidate()
     if paths is None:
@@ -275,6 +280,26 @@ def run():
     _link(ns, image, _before_reload(link, 'v661'), True)
     return dict(mode='offline-replay-v1', model_inference=False, source_sha256=hashes,
                 fixture_sha256=FIXTURE_SHA, replay=replay, reload_cases=2, synthetic_cases=_scenarios(ns, image))
+
+
+def run():
+    results = legacy_regression()
+    if variant.PARTS == variant.LEGACY:
+        return results
+    source = (HERE / 'src/strategy.py').read_bytes()
+    compile(source, 'strategy', 'exec')
+    scope, _ = _candidate()
+    env = vars(scope).copy()
+    exec(compile(source, 'strategy', 'exec'), env)
+    paths = _fixtures()
+    if __package__:
+        from .candidate_checks import replay
+    else:
+        from candidate_checks import replay
+    audit = replay(SimpleNamespace(**env), paths[:-3] if paths else ())
+    return dict(mode=results['mode'], model_inference=False, fixture_sha256=results['fixture_sha256'],
+                source_sha256=dict(strategy=hashlib.sha256(source).hexdigest()),
+                replay=audit, legacy_regression=results, reload_cases=results['reload_cases'])
 
 
 if __name__ == '__main__':

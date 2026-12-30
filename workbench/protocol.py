@@ -2,7 +2,7 @@ import ast
 import inspect
 import re
 
-from . import build, session, upstream
+from . import build, session, upstream, variant
 
 
 def _payload(statement, function, identifiers):
@@ -48,10 +48,15 @@ def reviewed_panel(doc, info):
         evaluation = ast.parse(source['evaluate']).body
         build.require(len(evaluation) == 1, 'Unexpected evaluation code')
         hot = _payload(evaluation[0], 'run_trial', [info['runtime'], info['build'], meta['stage']])
-        trusted = upstream.script('design').replace("TEST='v662'", f'TEST={version!r}')
+        parts = tuple(info.get('sources', variant.LEGACY))
+        build.require(parts in (variant.LEGACY, variant.SINGLE), 'Unknown policy profile')
+        if 'sources' in info:
+            build.require(list(hot) == [*parts, 'design', 'benchmark'] and all(
+                build.sha(hot[k]) == info['sources'][k] for k in parts), 'Candidate source drift')
+        trusted = variant.scoring(upstream.script('design'), version, parts)
         build.require(ast.dump(ast.parse(hot['design'])) == ast.dump(ast.parse(trusted)),
                       'Scoring or schedule changed')
-        build.require(_arms(hot['benchmark']) == _arms(upstream.script('benchmark')), 'Benchmark arms changed')
+        build.require(_arms(hot['benchmark']) == _arms(variant.benchmark(upstream.script('benchmark'), parts)), 'Benchmark arms changed')
         panel = build.design_module(trusted)
         build.require(panel.BASE == 'v62' and panel.TEST == version and panel.METRIC == info['metric'],
                       'Baseline, candidate or metric mismatch')
