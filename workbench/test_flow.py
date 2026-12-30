@@ -66,6 +66,8 @@ class Workbench(unittest.TestCase):
 assert 'counter' not in globals()
 counter=1
 ARMS={BASE:OpeningAgent}
+def play_one(cfg,dest):
+    raise AssertionError
 def run_and_export(phase):
     events.append((BUILD_ID,phase))
     return {'complete':True}
