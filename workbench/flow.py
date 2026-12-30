@@ -181,11 +181,21 @@ def cli():
 
 
 def monitor(args, seconds):
+    if getattr(args, 'action', None) == 'remote':
+        return main(args)
     deadline = time.monotonic() + seconds
     last = None
     while True:
         with (RUNS / '.lock').open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    left = deadline - time.monotonic()
+                    if getattr(args, 'action', None) != 'fetch' or left <= 0:
+                        raise
+                    time.sleep(min(1., left))
             result = main(args)
         remaining = deadline - time.monotonic()
         state = result.get('state')
