@@ -97,7 +97,7 @@ def compact(report):
 def main(args):
     if args.action == 'test':
         subprocess.run([AGENT, '-B', '-m', 'unittest', 'workbench.test_flow', 'workbench.test_offline',
-                        'workbench.test_protocol', 'workbench.test_batch', 'workbench.test_diagnostics'], check=True)
+                        'workbench.test_protocol', 'workbench.test_batch', 'workbench.test_diagnostics', 'workbench.test_redirect'], check=True)
         return dict(tests='passed')
     if args.action == 'check':
         return offline()

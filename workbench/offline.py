@@ -138,8 +138,31 @@ def _link(ns, image, step, blocked):
         _require(bot._step(obs, None)[0] == right, 'right click blocked')
 
 
+def _shadow(ns, trace):
+    memory, claimed = ns.Recall(), set()
+    for step in trace:
+        if step['mode'] != 'open':
+            now, view = step['t'], step['screen']
+            memory.see(now, view)
+            if view not in claimed and step.get('pending') and not step.get('events'):
+                if step['mode'] == 'act' and step['tool'] == 'click' and step['params'].get('button', 'left') == 'left':
+                    point = step['params']['x'], step['params']['y']
+                    choice = memory.alternative(now, point)
+                    if choice:
+                        memory.commit(now, choice)
+                        claimed.add(view)
+                        yield now, choice
+                if (step['mode'] == 'turn-wait' and step['tool'] == 'skip' and step.get('turn_until') is not None
+                        and now >= step['turn_until'] and memory.choose(now)):
+                    claimed.add(view)
+            memory.remember(step['tool'], step['params'])
+        if not step['ok'] or step.get('dropped') or step.get('notice'):
+            memory, claimed = ns.Recall(), set()
+
+
 def _replay(ns, paths):
     proposals = []
+    alternatives = Counter()
     affected = traces = decisions = actions = nav = clicks = other_edits = 0
     games = Counter()
     for path in paths:
@@ -160,7 +183,9 @@ def _replay(ns, paths):
                 bot = ns.SafeRecallQwen()
                 traces += 1
                 previous = len(proposals)
-                for s in json.loads(archive.read(name)):
+                trace = json.loads(archive.read(name))
+                alternatives.update(game for _ in _shadow(ns, trace))
+                for s in trace:
                     decisions += 1
                     now = s['t']
                     memory.see(now, s['screen'])
@@ -185,7 +210,8 @@ def _replay(ns, paths):
     return dict(traces=traces, games=dict(games), decisions=decisions, actions=actions,
                 navigation_sequences=nav, other_edits=other_edits, matched_clicks=clicks, proposals=len(proposals),
                 affected_traces=affected, proposals_by_game=dict(Counter(p[0] for p in proposals)),
-                proposal_sha256=digest, changed_from_v662=bool(other_edits) or digest != REFERENCE_SHA)
+                proposal_sha256=digest, potential_redirects_by_game=dict(alternatives),
+                changed_from_v662=bool(other_edits or alternatives) or digest != REFERENCE_SHA)
 
 
 def _before_reload(path, variant):
