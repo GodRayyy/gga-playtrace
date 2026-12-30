@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import fcntl
 import json
 import re
@@ -97,7 +98,9 @@ def compact(report):
 def main(args):
     if args.action == 'test':
         subprocess.run([AGENT, '-B', '-m', 'unittest', 'workbench.test_flow', 'workbench.test_offline',
-                        'workbench.test_protocol', 'workbench.test_batch', 'workbench.test_diagnostics', 'workbench.test_experiment'], check=True)
+                        'workbench.test_protocol', 'workbench.test_batch', 'workbench.test_diagnostics',
+                        'workbench.test_experiment'],
+                       check=True, stdout=sys.stderr)
         return dict(tests='passed')
     if args.action == 'check':
         return offline()
@@ -194,7 +197,8 @@ def cli():
         if not args.build:
             root, args.stage, _, _ = current()
             args.build = root.name
-    result = monitor(args, getattr(args, 'wait', 0) * 60)
+    with contextlib.redirect_stdout(sys.stderr):
+        result = monitor(args, getattr(args, 'wait', 0) * 60)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

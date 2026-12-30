@@ -1,3 +1,6 @@
+import contextlib
+import io
+import json
 import tempfile
 import unittest
 import zipfile
@@ -49,6 +52,19 @@ class Batch(unittest.TestCase):
 
     def fetch(self):
         return cloud.fetch(self.root, 'screen', self.panel)
+
+    def test_cli_separates_sdk_notices_from_json(self):
+        output, errors = io.StringIO(), io.StringIO()
+        def sdk_status(name):
+            print('SDK update available')
+            return SimpleNamespace(status='RUNNING')
+        self.api.kernels_status.side_effect = sdk_status
+        with patch.object(flow.sys, 'argv', ['gga', 'remote']), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            flow.cli()
+        self.assertEqual(json.loads(output.getvalue()), dict(lab=build.LAB, state='RUNNING'))
+        self.assertEqual(errors.getvalue(), 'SDK update available\n')
+        self.api.kernels_status.assert_called_once_with(build.LAB)
 
     def pending(self):
         (self.folder / 'receipt.json').unlink()
@@ -275,7 +291,6 @@ class Progress(unittest.TestCase):
         self.assertEqual((result['limit_s'], result['shards'], result['last_marker']), (4200, '3/5', 'loading'))
 
     def test_finished(self):
-        import json
         rows = self.lines + ['GGA_RESULT example new 30 True']
         self.api.kernels_logs.return_value = json.dumps([dict(data='\n'.join(rows))])
         finished = self.check('COMPLETE')
