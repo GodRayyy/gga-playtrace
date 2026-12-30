@@ -88,7 +88,9 @@ To use the optional Kaggle controls, create a local `.playtrace.json` with `{"ow
 
 When the lab waits for the model, `GGA_STARTUP` reports elapsed wait time and the most recent checkpoint shard count every minute. A missing count appears as `unknown`. A completed shard count can still precede warmup.
 
-The private lab waits up to 60 minutes for the backend. If at least two thirds of the shards have loaded and the count is still advancing over the last ten minutes, the lab allows another ten minutes at a time, up to 100 minutes total. Extensions use GPU quota. Missing progress, a stalled count or a server restart ends the extension policy. The competition entry keeps its original startup settings.
+After 12 minutes of waiting for the model, the private lab checks once for unusually slow reads. A run with at least 30 shards ends with `slow_read` if the loader has completed at most 20%, advanced by at most 10% of the total in roughly six minutes and gained at most one shard across samples from the last 100 seconds. Gaps in recent telemetry, a decreasing count or a server restart disable this check. No game has started at this point. The lab records no score and does not start another job.
+
+Otherwise the lab waits up to 60 minutes for the backend. If at least two thirds of the shards have loaded and the count is still advancing over the last ten minutes, the lab allows another ten minutes at a time, up to 100 minutes total. Extensions use GPU quota. Missing progress, a stalled count or a server restart ends the extension policy. The competition entry keeps its original startup settings.
 
 Use `./gga remote --progress` to check the version in the local receipt. The command samples the log for up to six seconds and shows the last startup marker and number of results seen. For a previous stage, use `./gga remote --progress --build BUILD_ID --stage blind`. Missing or partial logs can undercount games. Use `./gga fetch` to verify the batch.
 

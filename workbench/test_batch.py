@@ -391,6 +391,14 @@ class Progress(unittest.TestCase):
         result = self.check()
         self.assertEqual((result['limit_s'], result['shards'], result['last_marker']), (4200, '3/5', 'loading'))
 
+    def test_slow_load_marker(self):
+        self.stream(['GGA_STARTUP slow_read wait_s=721 shards=5/38',
+                     'RuntimeError: Model startup timed out after sustained slow shard reads'])
+        self.assertEqual(self.check(), dict(expected=2, observed_results=0, slow_read=True,
+                                            wait_s=721, shards='5/38', last_marker='startup_timeout'))
+        self.stream(['GGA_STARTUP slow_read wait_s=721 shards=7/2'])
+        self.assertNotIn('slow_read', self.check())
+
     def test_finished(self):
         rows = self.lines + ['GGA_RESULT example new 30 True']
         self.api.kernels_logs.return_value = json.dumps([dict(data='\n'.join(rows))])

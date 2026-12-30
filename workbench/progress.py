@@ -27,7 +27,7 @@ def _progress(events, build, stage, tasks):
                     limit = re.fullmatch(r'GGA_STARTUP limit_s=(4200|4800|5400|6000)', line)
                     if limit:
                         result['limit_s'] = int(limit[1])
-                    start = re.fullmatch(r'GGA_STARTUP wait_s=(\d{1,6}) shards=(unknown|\d{1,6}/\d{1,6})', line)
+                    start = re.fullmatch(r'GGA_STARTUP (?:slow_read )?wait_s=(\d{1,6}) shards=(unknown|\d{1,6}/\d{1,6})', line)
                     if start:
                         result.update(last_marker='loading', wait_s=int(start[1]))
                         result.pop('shards', None)
@@ -35,6 +35,8 @@ def _progress(events, build, stage, tasks):
                             done, total = map(int, start[2].split('/'))
                             if done <= total and total:
                                 result['shards'] = start[2]
+                                if line.startswith('GGA_STARTUP slow_read '):
+                                    result['slow_read'] = True
                     shard = re.search(r'Loading [^|]{0,128}shards:[^|]{0,128}\|\s*(\d{1,6})/(\d{1,6})\s', line)
                     if shard and 0 <= int(shard[1]) <= int(shard[2]) and int(shard[2]):
                         result.update(last_marker='loading', shards=f'{shard[1]}/{shard[2]}')
