@@ -120,7 +120,8 @@ def main(args):
     root, stage, panel, doc = current(source)
     if args.action == 'remote':
         from .progress import sample
-        require((root / stage / 'receipt.json').is_file(), 'No receipt for this stage')
+        if not (root / stage / 'receipt.json').is_file():
+            return cloud.pending_status(root, stage)
         ref = cloud.batch_ref(root, stage)
         api = cloud.client()
         state = cloud.status(api, ref)
@@ -143,6 +144,7 @@ def main(args):
         receipt = (root / stage / 'receipt.json').exists()
         return dict(compact(progress), trial=info['trial'], stage=stage, outputs=len(list(attachments(doc))),
                     batch=cloud.batch_ref(root, stage) if receipt else None,
+                    request_unconfirmed=not receipt and (root / stage / 'requested.json').is_file(),
                     verified=(root / stage / 'verified.json').is_file(),
                     current_source=assemble(info['trial'])[0] == info)
     identity, panel, release, payload, result = check(info['trial'])

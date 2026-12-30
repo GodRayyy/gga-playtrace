@@ -77,6 +77,8 @@ The private lab waits up to 60 minutes for the backend. If at least two thirds o
 
 Use `./gga remote --progress` to check the version in the local receipt. The command samples the log for up to six seconds and shows the last startup marker and number of results seen. For a previous stage, use `./gga remote --progress --build BUILD_ID --stage blind`. Missing or partial logs can undercount games. Use `./gga fetch` to verify the batch.
 
+If a batch request has no receipt, `./gga status` reports `request_unconfirmed`. In that case `./gga remote --progress` compares the latest private version with the recorded code and settings. Even a match can come from a previous save. Check the version history before taking further action. The inspection leaves the request in place, so another run stays blocked.
+
 For unattended work, run `./gga fetch --wait 50` after launch to poll the recorded version for up to 50 minutes. The local process can stop at any time without cancelling the Kaggle job. Repeat the command later to resume. A completed fetch compares the saved source and inputs, verifies every episode, then records the stage. A failed run or an invalid archive stays in the private diagnostics directory and cannot pass a gate. The command never relaunches a job.
 
 ## Decide whether to advance

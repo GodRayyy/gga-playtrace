@@ -1,3 +1,4 @@
+import json
 import shutil
 import tempfile
 import time
@@ -56,7 +57,8 @@ def batch(root, stage, doc, execute):
     folder = root / stage
     require(sources(doc) == sources(read(folder / 'lab.ipynb')), 'Unexpected notebook')
     require(not any(root.glob(stage + '*.zip')), 'Existing results. Use a new trial for a fresh run.')
-    require(not (folder / 'requested.json').exists(), 'Already requested. Check the existing batch first.')
+    require(not any((folder / name).exists() for name in ('requested.json', 'receipt.json')),
+            'Already requested. Check the existing batch first.')
     intent = dict(lab=LAB, build=root.name, stage=stage, accelerator=cfg['machine_shape'])
     if not execute:
         return dict(intent, dry_run=True)
@@ -94,6 +96,43 @@ def batch_ref(root, stage):
     require(receipt['lab'] == LAB and receipt['build'] == root.name and receipt['stage'] == stage,
             'Mismatched batch receipt')
     return LAB + '/' + str(int(receipt['version']))
+
+
+def _latest(api):
+    from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelRequest
+    request = ApiGetKernelRequest()
+    request.user_name, request.kernel_slug = LAB.split('/')
+    with api.build_kaggle_client() as session:
+        return session.kernels.kernels_api_client.get_kernel(request)
+
+
+def pending_status(root, stage):
+    folder = root / stage
+    require((folder / 'requested.json').is_file(), 'No receipt for this stage')
+    intent = read(folder / 'requested.json')
+    cfg = read(folder / 'inputs.json')
+    require(intent == dict(lab=LAB, build=root.name, stage=stage, accelerator=cfg['machine_shape'])
+            and cfg['id'] == LAB and cfg['id_no'] == LAB_ID and cfg['is_private']
+            and cfg['enable_gpu'] and not cfg['enable_internet'], 'Mismatched batch request')
+    api = client()
+    response = lookup(_latest, api)
+    remote = response.metadata
+    require(remote.ref == LAB and remote.id == LAB_ID and remote.is_private and not remote.enable_internet,
+            'Remote lab identity or privacy changed')
+    version = int(remote.current_version_number)
+    require(version > 0, 'Missing remote version')
+    ref = LAB + '/' + str(version)
+    resources = ('dataset', 'kernel', 'model', 'competition')
+    settings_match = all(getattr(remote, k) == cfg[k] for k in
+                         ('enable_gpu', 'enable_tpu', 'machine_shape', 'docker_image')) and all(
+        sorted(getattr(remote, k + '_data_sources')) == sorted(cfg[k + '_sources']) for k in resources)
+    code_match = list(sources(json.loads(response.blob.source)).items()) == list(
+        sources(read(folder / 'lab.ipynb')).items())
+    state = status(api, ref)
+    require(not (folder / 'receipt.json').exists() and read(folder / 'requested.json') == intent,
+            'Batch changed during inspection. Check again.')
+    return dict(build=root.name, stage=stage, request_unconfirmed=True, latest_ref=ref,
+                latest_state=state, code_match=code_match, settings_match=settings_match)
 
 
 def download(api, ref, tmp, root, stage):
