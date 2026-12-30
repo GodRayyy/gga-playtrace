@@ -83,6 +83,34 @@ def ensure_backend():
     raise RuntimeError('Model unavailable or coach still busy')
 
 
+def _prime_requests():
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic
+    from PIL import Image
+
+    def send(client, system, planning):
+        image = Image.new('RGB', (1024, 640), (42, 53, 73) if planning else (34, 47, 60))
+        parts = [{'type': 'image_url', 'image_url': {'url': client._data_url(image)}},
+                 {'type': 'text', 'text': 'Synthetic test. Reply OK.'}]
+        opts = {'enable_thinking': planning}
+        if planning:
+            opts['preserve_thinking'] = True
+        body = dict(model=client.model, temperature=0., top_p=1., top_k=1, max_tokens=32,
+                    messages=[dict(role='system', content=system), dict(role='user', content=parts)],
+                    skip_special_tokens=True, chat_template_kwargs=opts)
+        if not planning:
+            body['stop'] = ['\n']
+        _, usage = client._post_full(body, 90)
+        return int(usage.get('prompt_tokens') or 0)
+
+    start = monotonic()
+    with ThreadPoolExecutor(1) as pool:
+        plan = pool.submit(send, BACKGROUND_COACH.client, SYSTEM_PLAN, True)
+        actor = send(MANAGER.backend, SYSTEM_ACT, False)
+        coach = plan.result()
+    print('GGA_PREFLIGHT', f'seconds={monotonic() - start:.3f}', f'actor={actor}', f'coach={coach}', flush=True)
+
+
 def start_session(key, cells):
     ns = globals()
     if '_gga_session' not in ns:
@@ -95,6 +123,9 @@ def start_session(key, cells):
     if ns['_gga_session'] != key:
         raise RuntimeError('Restart this kernel to load the new runtime')
     ensure_backend()
+    if ns.get('_gga_primed') != (key, MANAGER.relaunches):
+        _prime_requests()
+        ns['_gga_primed'] = key, MANAGER.relaunches
     print('GGA_READY', key)
 
 

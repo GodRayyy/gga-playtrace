@@ -32,6 +32,8 @@ class Workbench(unittest.TestCase):
         release = build.sources(self.release)
         self.assertEqual(release['select'].strip(), 'Agent=' + build.variant.agent_name(build.PARTS))
         self.assertTrue(set(release).isdisjoint({'jam', 'design', 'benchmark', 'evaluate'}))
+        self.assertIn('_prime_requests', self.payload[0])
+        self.assertTrue(all('_prime_requests' not in text for text in release.values()))
         for name in build.PARTS:
             self.assertEqual(release[name], self.payload[2][name])
         self.assertEqual(len(self.doc['cells']), 2)
@@ -41,15 +43,21 @@ class Workbench(unittest.TestCase):
         events = []
         def start(key, cells):
             self.assertEqual(cells, self.payload[1])
+            ns['_prime_requests'] = prime
             ns['start_session'](key, {'boot': "MANAGER=manager\nevents.append('loaded')"})
+        prime = Mock()
         ns = dict(events=events, chromium=SimpleNamespace(wait=lambda: 0), RERUN=False,
-                  manager=SimpleNamespace(ready=lambda: True, backend=True),
+                  manager=SimpleNamespace(ready=lambda: True, backend=True, relaunches=0),
                   BACKGROUND_COACH=SimpleNamespace(available=lambda: True),
                   _flash_healthy=lambda timeout: True, OpeningAgent=object(), start=start)
         boot, evaluate = build.sources(self.doc).values()
         boot = boot.replace('\nstart_session(', '\nstart(')
         exec(boot, ns)
         exec(boot, ns)
+        prime.assert_called_once_with()
+        ns['manager'].relaunches += 1
+        exec(boot, ns)
+        self.assertEqual(prime.call_count, 2)
         self.assertEqual(events, ['loaded'])
         run = ns['run_trial']
         def evaluate_mock(key, build_id, stage, cells):
@@ -221,6 +229,52 @@ class Startup(unittest.TestCase):
         ns.update(updates)
         exec((build.HERE / 'session.py').read_text(), ns)
         return ns
+
+    def test_warmup_uses_synthetic_requests_without_conversation(self):
+        from threading import Barrier
+        gate = Barrier(2, timeout=5)
+        def respond(body, timeout):
+            gate.wait()
+            return {}, dict(prompt_tokens=789)
+        clients = [SimpleNamespace(model='test', _post_full=Mock(side_effect=respond),
+                                   _data_url=Mock(return_value='synthetic')) for _ in range(2)]
+        stats = {'calls': 0, 'errors': 0}
+        ns = self.load(SYSTEM_ACT='act', SYSTEM_PLAN='plan', COACH_STATS=stats,
+                       MANAGER=SimpleNamespace(backend=clients[0]),
+                       BACKGROUND_COACH=SimpleNamespace(client=clients[1]))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ns['_prime_requests']()
+        self.assertIn('GGA_PREFLIGHT', out.getvalue())
+        self.assertIn('actor=789 coach=789', out.getvalue())
+        self.assertEqual(stats, {'calls': 0, 'errors': 0})
+        for i, client in enumerate(clients):
+            client._data_url.assert_called_once()
+            im = client._data_url.call_args.args[0]
+            self.assertEqual(im.size, (1024, 640))
+            self.assertEqual(len(im.getcolors()), 1)
+            client._post_full.assert_called_once()
+            body, timeout = client._post_full.call_args.args
+            self.assertEqual(timeout, 90)
+            self.assertEqual(body['chat_template_kwargs']['enable_thinking'], bool(i))
+            self.assertEqual(body['max_tokens'], 32)
+            self.assertEqual(len(body['messages']), 2)
+            self.assertEqual(body['messages'][0]['content'], ('act', 'plan')[i])
+            self.assertEqual(body['messages'][1]['content'][0]['image_url']['url'], 'synthetic')
+            self.assertNotIn('seed', body)
+
+    def test_failed_preflight_does_not_mark_session_ready(self):
+        ns = self.load(_gga_session='demo', MANAGER=SimpleNamespace(relaunches=0))
+        ns['ensure_backend'] = Mock()
+        ns['_prime_requests'] = Mock(side_effect=RuntimeError('not ready'))
+        with self.assertRaisesRegex(RuntimeError, 'not ready'):
+            ns['start_session']('demo', {})
+        self.assertNotIn('_gga_primed', ns)
+        ns['_prime_requests'].side_effect = None
+        with contextlib.redirect_stdout(io.StringIO()):
+            ns['start_session']('demo', {})
+        self.assertEqual(ns['_gga_primed'], ('demo', 0))
+        self.assertEqual(ns['_prime_requests'].call_count, 2)
 
     def test_tail_and_latest_count(self):
         parse = self.load()['_progress_shards']
