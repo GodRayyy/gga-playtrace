@@ -41,6 +41,8 @@ Each branch below starts from the V6.2 baseline. Select one before preparing a l
 | [finish-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/finish-inputs) | Use the live input schedule and inference time to protect pending taps, clicks and drags | Interrupted gestures and extra delay |
 | [click-verifier](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-verifier) | Check a proposed click against an enlarged crop when the image has settled | Misplaced corrections and the cost of a second model call |
 | [observe-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/observe-inputs) | Allow a fresh observation after an isolated click or drag before asking the actor for another move | Duplicate commands and the cost of waiting for feedback |
+| [quick-turns](https://github.com/GodRayyy/gga-playtrace/tree/experiment/quick-turns) | Use the fast actor to continue a settled turn for up to two gestures before the next full review | Time saved, rejected follow-ups and stale instructions |
+| [motion-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/motion-lead) | Show the actor where moving objects may be when the next input arrives, after checking their motion against earlier pixels | Forecast error, match coverage and extra inference time |
 
 The [movement planning example](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon) is a separate exercise using a sample solver. If a trajectory starts with the action already in flight, compare destinations after the next command has had time to move. Run `python -m unittest workbench.test_guidance` on that branch. This example leaves the GPU benchmark unchanged.
 

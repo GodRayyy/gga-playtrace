@@ -37,6 +37,8 @@ python -m pip install -r requirements.txt
 | [finish-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/finish-inputs) | 结合正在执行的动作和实际推理时间，保护尚未完成的按键、点击和拖动 | 动作截断与额外延时 |
 | [click-verifier](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-verifier) | 画面稳定后放大局部，复核一次点击 | 改错目标和额外推理开销 |
 | [observe-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/observe-inputs) | 单次点击或拖动后，等待有机会显示操作结果的画面，再请求下一步 | 重复操作次数和等待反馈的耗时 |
+| [quick-turns](https://github.com/GodRayyy/gga-playtrace/tree/experiment/quick-turns) | 棋盘稳定时，快速决策最多续走两步，遇到歧义就交给规划器重新判断 | 节省的时间、被拒绝的续步和失效的计划 |
+| [motion-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/motion-lead) | 用前一帧验证目标运动，按近期输入延迟预测动作生效时的位置 | 预测误差、可匹配的目标比例和额外推理时长 |
 
 另有一个[样例移动规划实验](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon)。如果轨迹先模拟正在执行的动作，就要等新指令生效后再比较各方向的位置。在该分支运行 `python -m unittest workbench.test_guidance` 即可检查。这个示例独立于 GPU 评测。
 
