@@ -25,19 +25,36 @@ def lookup(call, *args, **kwargs):
             time.sleep(delay)
 
 
-def _session_status(api, name):
+def _kernel_read(api, method, name, *args, **kwargs):
+    from requests.exceptions import HTTPError
+    require(method in ('kernels_status', 'kernels_output', 'kernels_logs'), 'Expected a read-only operation')
+    call = getattr(api, method)
     denied = f"Cannot access kernel '{name}' (Permission 'kernels.get' was denied)."
+
+    def request():
+        if method != 'kernels_output':
+            return call(name, *args, **kwargs)
+        attempt = tempfile.mkdtemp(dir=args[0])
+        call(name, attempt, **kwargs)
+        return Path(attempt)
+
     for delay in (2, 6, None):
         try:
-            return lookup(api.kernels_status, name)
+            return lookup(request)
+        except HTTPError as exc:
+            response = exc.response
+            if (delay is None or method != 'kernels_output' or response is None
+                    or response.status_code != 403
+                    or not (response.url or '').startswith('https://www.kaggleusercontent.com/kf/')):
+                raise
         except ValueError as exc:
             if delay is None or not str(exc).startswith(denied):
                 raise
-            time.sleep(delay)
+        time.sleep(delay)
 
 
 def status(api, name):
-    return str(_session_status(api, name).status).split('.')[-1]
+    return str(_kernel_read(api, 'kernels_status', name).status).split('.')[-1]
 
 
 def verify_target(api, cfg):
@@ -137,8 +154,10 @@ def pending_status(root, stage):
 
 def download(api, ref, tmp, root, stage):
     pattern = rf'^gga-playtrace/{root.name}/{stage}[0-9]+[.]zip$'
-    lookup(api.kernels_output, ref, str(tmp), file_pattern=pattern, quiet=True, force=True, page_size=100)
-    return {p.stem: p.read_bytes() for p in (tmp / 'gga-playtrace' / root.name).glob('*.zip')}
+    ready = _kernel_read(api, 'kernels_output', ref, tmp, file_pattern=pattern, quiet=True, force=True, page_size=100)
+    for log in ready.glob('*.log'):
+        log.rename(tmp / log.name)
+    return {p.stem: p.read_bytes() for p in (ready / 'gga-playtrace' / root.name).glob('*.zip')}
 
 
 def diagnose(folder, ref, state, reason, blobs, logs):
@@ -167,7 +186,7 @@ def fetch(root, stage, panel):
                 'Verified archives changed')
         return review(root, panel)
     api = client()
-    result = _session_status(api, ref)
+    result = _kernel_read(api, 'kernels_status', ref)
     state = str(result.status).split('.')[-1]
     if state not in ('COMPLETE', 'ERROR', 'CANCEL_ACKNOWLEDGED'):
         return dict(ref=ref, state=state)
@@ -175,7 +194,7 @@ def fetch(root, stage, panel):
         reason = str(getattr(result, 'failure_message', '') or state)
         blobs, logs = {}, ''
         try:
-            logs = lookup(api.kernels_logs, ref)
+            logs = _kernel_read(api, 'kernels_logs', ref)
         except (OSError, ValueError) as err:
             reason += ' | logs unavailable: ' + type(err).__name__
         try:

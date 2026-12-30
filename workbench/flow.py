@@ -229,8 +229,12 @@ def monitor(args, seconds):
         time.sleep(min(45, remaining))
 
 
+def error_text(exc):
+    return re.sub(r'https?://\S+|/kf/\S+', '[URL omitted]', str(exc), flags=re.I)
+
+
 if __name__ == '__main__':
     try:
         cli()
     except (ValueError, OSError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:
-        sys.exit('GGA stopped: ' + str(exc))
+        sys.exit('GGA stopped: ' + error_text(exc))
