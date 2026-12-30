@@ -45,6 +45,8 @@ Each branch below starts from the V6.2 baseline. Select one before preparing a l
 | [motion-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/motion-lead) | Show the actor where moving objects may be when the next input arrives, after checking their motion against earlier pixels | Forecast error, match coverage and extra inference time |
 | [click-outcome](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-outcome) | Compare frames at the time of a click and after a local change, with the newer input marked as pending | False matches from background animation and lost coverage |
 | [resume-clicks](https://github.com/GodRayyy/gga-playtrace/tree/experiment/resume-clicks) | Let the fast actor resume after two consecutive planned turns in simple clicking tasks | Recovery after slow decisions and accidental moves in constrained puzzles |
+| [pointer-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/pointer-lead) | Predict the impact point for a delayed mouse action when four recent frames agree on the motion | Misses after stops, reversals and localization errors |
+| [check-handoff](https://github.com/GodRayyy/gga-playtrace/tree/experiment/check-handoff) | Check the first planned mouse target again if the actor kept playing during planning | Stale targets, minor screen shifts and useful commands that were dropped |
 
 The [movement planning example](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon) is a separate exercise using a sample solver. If a trajectory starts with the action already in flight, compare destinations after the next command has had time to move. Run `python -m unittest workbench.test_guidance` on that branch. This example leaves the GPU benchmark unchanged.
 

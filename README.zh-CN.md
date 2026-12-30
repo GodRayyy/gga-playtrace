@@ -41,6 +41,8 @@ python -m pip install -r requirements.txt
 | [motion-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/motion-lead) | 用前一帧验证目标运动，按近期输入延迟预测动作生效时的位置 | 预测误差、可匹配的目标比例和额外推理时长 |
 | [click-outcome](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-outcome) | 对照连续点击前后的局部画面，标明刚生效的下一次输入 | 背景动画误触发和遗漏的点击反馈 |
 | [resume-clicks](https://github.com/GodRayyy/gga-playtrace/tree/experiment/resume-clicks) | 在简单点击任务中，连续完成两次独占规划动作后恢复快速决策 | 等待耗时、有限步数谜题中的误操作 |
+| [pointer-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/pointer-lead) | 快速决策有延迟时，依据最近四帧的运动方向修正鼠标瞄准位置 | 目标停下、转向或选点偏差时的误判 |
+| [check-handoff](https://github.com/GodRayyy/gga-playtrace/tree/experiment/check-handoff) | 规划期间若快速决策已发出多个动作，在首次接管前复核鼠标目标 | 目标过期、画面轻微平移和误撤销的有效动作 |
 
 另有一个[样例移动规划实验](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon)。如果轨迹先模拟正在执行的动作，就要等新指令生效后再比较各方向的位置。在该分支运行 `python -m unittest workbench.test_guidance` 即可检查。这个示例独立于 GPU 评测。
 
