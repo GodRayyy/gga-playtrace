@@ -11,7 +11,8 @@ from . import build, diagnostics, upstream
 
 
 def step(frame, applied, score, *events):
-    return dict(t=frame / 20, frame=frame, applied=applied, best=score, events=[dict(kind=k) for k in events])
+    return dict(t=frame / 20, frame=frame, applied=applied, best=score, events=[dict(kind=k) for k in events],
+                tool='click', params={'x': 0, 'y': 0})
 
 
 def fixture(panel, phase):
@@ -96,6 +97,17 @@ class Diagnostics(unittest.TestCase):
         trace = [step(40, None, 0), step(110, None, 4)]
         self.assertIsNone(diagnostics._sample(trace, 100))
         self.assertEqual(diagnostics._sample(trace, 120), (0, .5))
+
+    def test_command_prefix_ignores_timing_and_ends_before_intervention(self):
+        a = [step(4, 6, 0), step(20, 25, 1)]
+        b = [dict(step(3, 4, 0), tool='skip'), step(9, 11, 0),
+             dict(step(24, 26, 1), params={'x': 1, 'y': 0})]
+        self.assertEqual(diagnostics._command_prefix(a, b, 9), (0, False))
+        self.assertEqual(diagnostics._command_prefix(a, b, 24), (1, False))
+        self.assertEqual(diagnostics._command_prefix(a, b, 25), (2, True))
+        self.assertEqual(diagnostics._command_prefix(a, b[2:], 25), (1, True))
+        result = self.analyze()['overall']['pre_intervention_commands']
+        self.assertEqual(result, dict(comparable_pairs=3, different_first=0, different_within_first_three=0))
 
     def test_review_required(self):
         self.report['decisions'].clear()

@@ -24,6 +24,20 @@ def _sample(trace, cutoff):
     return None
 
 
+def _command_prefix(base, test, cutoff):
+    def commands(trace):
+        for step in trace:
+            if step['frame'] >= cutoff:
+                break
+            if step['tool'] != 'skip':
+                yield step['tool'], step['params']
+    count = 0
+    for count, (left, right) in enumerate(zip(commands(base), commands(test)), 1):
+        if left != right:
+            return count, True
+    return count, False
+
+
 def _pair(archive, panel, pair):
     game = pair['game']
     base, test = [json.loads(archive.read(f'{game}/{arm}/trace.json')) for arm in (panel.BASE, panel.TEST)]
@@ -34,6 +48,7 @@ def _pair(archive, panel, pair):
     total = pair['seconds'] * FPS
     cutoffs = (total / 2, total - 5 * FPS, events[0][0] if events else None)
     row = dict(game=game, final=pair['delta'], matched=pair['identical'], triggers=Counter(k for _, k in events))
+    row['prefix'] = _command_prefix(base, test, events[0][0] if events else total)
     for key, frame in zip(WINDOWS, cutoffs):
         if frame is None:
             continue
@@ -57,6 +72,10 @@ def _mean(rows, key):
 def _summary(rows):
     result = dict(pairs=len(rows), games=len({r['game'] for r in rows}),
                   final_delta=_mean(rows, 'final'), last_5s_change=_mean(rows, 'change'))
+    result['pre_intervention_commands'] = dict(
+        comparable_pairs=sum(r['prefix'][0] > 0 for r in rows),
+        different_first=sum(r['prefix'] == (1, True) for r in rows),
+        different_within_first_three=sum(different and n <= 3 for n, different in (r['prefix'] for r in rows)))
     for key in WINDOWS:
         valid = [r for r in rows if key in r]
         result[key + '_pairs'] = len(valid)
