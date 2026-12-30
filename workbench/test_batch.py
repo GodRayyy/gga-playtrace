@@ -97,6 +97,40 @@ class Batch(unittest.TestCase):
             self.assertEqual(flow.monitor(None, 120), states[-1])
             self.assertEqual(sleep.call_count, 2)
 
+    def test_fetch_can_wait_for_another_local_reader(self):
+        with patch.object(flow.fcntl, 'flock', side_effect=[BlockingIOError(), None]), \
+                patch.object(flow, 'main', return_value={'eligible': False}) as handle, \
+                patch.object(flow.time, 'sleep') as sleep:
+            args = SimpleNamespace(action='fetch')
+            self.assertEqual(flow.monitor(args, 120), {'eligible': False})
+            handle.assert_called_once_with(args)
+            sleep.assert_called_once_with(1.)
+
+    def test_contended_fetch_honours_deadline(self):
+        with patch.object(flow.fcntl, 'flock', side_effect=BlockingIOError), \
+                patch.object(flow.time, 'monotonic', side_effect=[0., .95, 1.01]), \
+                patch.object(flow.time, 'sleep') as sleep, patch.object(flow, 'main') as handle:
+            with self.assertRaises(BlockingIOError):
+                flow.monitor(SimpleNamespace(action='fetch'), 1)
+            self.assertAlmostEqual(sleep.call_args.args[0], .05)
+            handle.assert_not_called()
+
+    def test_remote_status_does_not_take_the_write_lock(self):
+        with patch.object(flow.fcntl, 'flock') as lock, patch.object(flow, 'main', return_value={}) as handle:
+            flow.monitor(SimpleNamespace(action='remote'), 0)
+            lock.assert_not_called()
+            handle.assert_called_once()
+
+    def test_never_retry_a_send_or_an_error_inside_fetch(self):
+        with patch.object(flow.fcntl, 'flock', side_effect=BlockingIOError), patch.object(flow, 'main') as handle:
+            with self.assertRaises(BlockingIOError):
+                flow.monitor(SimpleNamespace(action='batch'), 120)
+            handle.assert_not_called()
+        with patch.object(flow, 'main', side_effect=BlockingIOError) as handle:
+            with self.assertRaises(BlockingIOError):
+                flow.monitor(SimpleNamespace(action='fetch'), 120)
+            handle.assert_called_once()
+
     def test_slow_skip_only_counts_towards_maximum(self):
         first = build.sha(b'first')[:16]
         (self.folder / 'first.jpg').write_bytes(b'first')
