@@ -207,7 +207,10 @@ def monitor(args, seconds):
         return main(args)
     deadline = time.monotonic() + seconds
     last = None
+    confirmed = None
+    misses = 0
     while True:
+        unavailable = None
         with (RUNS / '.lock').open('a') as lock:
             while True:
                 try:
@@ -218,11 +221,30 @@ def monitor(args, seconds):
                     if getattr(args, 'action', None) != 'fetch' or left <= 0:
                         raise
                     time.sleep(min(1., left))
-            result = main(args)
+            if confirmed:
+                require(cloud.batch_ref(RUNS / args.build, args.stage) == confirmed, 'Batch receipt changed while waiting')
+            try:
+                result = main(args)
+            except cloud.StatusUnavailable as exc:
+                if not confirmed or confirmed != exc.ref or misses >= 2:
+                    raise
+                unavailable = exc
         remaining = deadline - time.monotonic()
+        if unavailable:
+            if remaining <= 45:
+                raise unavailable
+            misses += 1
+            print(confirmed, 'status unavailable, checking again in 45 seconds', file=sys.stderr, flush=True)
+            time.sleep(45)
+            if time.monotonic() >= deadline:
+                raise unavailable
+            continue
+        misses = 0
         state = result.get('state')
         if remaining <= 0 or state not in ('QUEUED', 'RUNNING', 'NEW_SCRIPT', 'CANCEL_REQUESTED'):
             return result
+        if getattr(args, 'action', None) == 'fetch' and getattr(args, 'build', None):
+            confirmed = result['ref']
         if state != last:
             print(result['ref'], state, file=sys.stderr, flush=True)
             last = state
