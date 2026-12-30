@@ -39,6 +39,8 @@ python -m pip install -r requirements.txt
 | [observe-inputs](https://github.com/GodRayyy/gga-playtrace/tree/experiment/observe-inputs) | 单次点击或拖动后，等待有机会显示操作结果的画面，再请求下一步 | 重复操作次数和等待反馈的耗时 |
 | [quick-turns](https://github.com/GodRayyy/gga-playtrace/tree/experiment/quick-turns) | 棋盘稳定时，快速决策最多续走两步，遇到歧义就交给规划器重新判断 | 节省的时间、被拒绝的续步和失效的计划 |
 | [motion-lead](https://github.com/GodRayyy/gga-playtrace/tree/experiment/motion-lead) | 用前一帧验证目标运动，按近期输入延迟预测动作生效时的位置 | 预测误差、可匹配的目标比例和额外推理时长 |
+| [click-outcome](https://github.com/GodRayyy/gga-playtrace/tree/experiment/click-outcome) | 对照连续点击前后的局部画面，标明刚生效的下一次输入 | 背景动画误触发和遗漏的点击反馈 |
+| [resume-clicks](https://github.com/GodRayyy/gga-playtrace/tree/experiment/resume-clicks) | 在简单点击任务中，连续完成两次独占规划动作后恢复快速决策 | 等待耗时、有限步数谜题中的误操作 |
 
 另有一个[样例移动规划实验](https://github.com/GodRayyy/gga-playtrace/tree/experiment/guidance-horizon)。如果轨迹先模拟正在执行的动作，就要等新指令生效后再比较各方向的位置。在该分支运行 `python -m unittest workbench.test_guidance` 即可检查。这个示例独立于 GPU 评测。
 
@@ -60,6 +62,8 @@ kaggle auth login
 
 - **交互调试**　连接干净的 Kaggle Jupyter 会话，打开 `live/gga-playtrace.ipynb` 并运行两格。完成后先保存再执行 `./gga collect`。每次只改 [workbench/src](workbench/src) 中的一项策略，执行 `./gga prepare` 并确认编辑器已更新，通常只需重跑第二格。启动环境或模型变化后重新初始化。
 - **后台评测**　`./gga batch` 只预览，`./gga batch --run` 才会启动消耗配额的独立任务。`./gga remote` 查状态，`./gga fetch` 按回执取回对应结果。切换候选后也能用 `./gga fetch --build 构建编号 --stage screen` 取回旧任务。
+
+实验室等待模型时，每分钟在日志中输出一次 `GGA_STARTUP`，显示已等待的秒数和最近一次报告的模型分片数。无法读取进度时显示 `unknown`。分片加载完成后还需要预热。
 
 启动任务后，可用 `./gga fetch --wait 50` 在本机限时等待 50 分钟，按版本号自动取回结果。关闭本机进程不会取消云端任务，之后可以再次执行取回命令。归档前会核对该版本的代码、输入、逐局记录和评分规则。任务失败或数据异常时，诊断文件留在本机，不计入成绩，也不会自动重发任务。
 
