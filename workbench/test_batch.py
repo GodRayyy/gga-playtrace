@@ -208,6 +208,11 @@ class Progress(unittest.TestCase):
         self.api.kernels_logs_stream.assert_called_once_with(self.ref)
         self.api.kernels_logs.assert_not_called()
 
+    def test_startup_extension_marker(self):
+        self.stream(self.lines[:2] + ['GGA_STARTUP limit_s=4200', 'GGA_STARTUP limit_s=99999'])
+        result = self.check()
+        self.assertEqual((result['limit_s'], result['shards'], result['last_marker']), (4200, '3/5', 'loading'))
+
     def test_finished(self):
         import json
         rows = self.lines + ['GGA_RESULT example new 30 True']

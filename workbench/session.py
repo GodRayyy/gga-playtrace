@@ -16,24 +16,54 @@ def _progress_shards(path):
             return f'{done}/{total}'
 
 
-def _report_startup(stop, started, clock):
+def _report_startup(stop, started, clock, history=None):
     while not stop.wait(60):
         seconds = max(0, int(clock() - started))
         shards = _progress_shards(globals().get('LOG'))
+        if history is not None:
+            history.append((seconds, shards))
         print('GGA_STARTUP', f'wait_s={seconds}', 'shards=' + (shards or 'unknown'), flush=True)
+
+
+def _shards_advancing(history, now, current):
+    if not current:
+        return False
+    done, total = map(int, current.split('/'))
+    if 3 * done < 2 * total:
+        return False
+    samples = [s for t, s in history if 0 <= now - t <= 600 and s]
+    counts = [tuple(map(int, s.split('/'))) for s in samples] + [(done, total)]
+    return (counts[0][0] < done and all(n == total for _, n in counts)
+            and all(a <= b for a, b in zip(counts, counts[1:])))
+
+
+def _wait_with_progress(deadline, started, history):
+    for extra in range(5):
+        if MANAGER.wait_until(deadline):
+            return True
+        if extra == 4 or getattr(MANAGER, 'relaunches', 0):
+            return False
+        now = max(0, int(time.monotonic() - started))
+        shards = _progress_shards(globals().get('LOG'))
+        if not _shards_advancing(history[:], now, shards):
+            return False
+        history.append((now, shards))
+        deadline += 600
+        print('GGA_STARTUP', f'limit_s={4200 + extra * 600}', flush=True)
 
 
 def _await_backend():
     import threading
     deadline = time.time() - NOTEBOOK_START_TIME + 3600
     stop = threading.Event()
-    monitor = threading.Thread(target=_report_startup, args=(stop, time.monotonic(), time.monotonic), daemon=True)
+    started, history = time.monotonic(), []
+    monitor = threading.Thread(target=_report_startup, args=(stop, started, time.monotonic, history), daemon=True)
     try:
         monitor.start()
     except RuntimeError:
         return MANAGER.wait_until(deadline)
     try:
-        return MANAGER.wait_until(deadline)
+        return _wait_with_progress(deadline, started, history)
     finally:
         stop.set()
         monitor.join(timeout=1)

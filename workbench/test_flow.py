@@ -273,6 +273,51 @@ class Startup(unittest.TestCase):
             method.assert_called_once_with(3603.0)
             monitor.return_value.join.assert_not_called()
 
+    def test_extensions_need_consistent_recent_progress(self):
+        test = self.load()['_shards_advancing']
+        self.assertTrue(test([(3010, '30/38'), (3580, '33/38')], 3600, '34/38'))
+        self.assertTrue(test([(3050, '25/38')], 3600, '26/38'))
+        self.assertTrue(test([(3000, '1/3')], 3600, '2/3'))
+        for history, current in [
+                ([], '34/38'), ([(3300, '33/38')], None), ([(3300, None)], '34/38'),
+                ([(2999, '29/38'), (3580, '34/38')], '34/38'), ([(3300, '30/38')], '29/38'),
+                ([(3300, '3/5')], '34/38'), ([(3300, '20/38')], '25/38'),
+                ([(3300, '29/38'), (3400, '27/38')], '34/38')]:
+            self.assertFalse(test(history, 3600, current))
+
+    def test_bounded_model_wait(self):
+        for answers, resets, expected, result in [
+                ([True], 0, [3600], True), ([False], 1, [3600], False),
+                ([False, True], 0, [3600, 4200], True),
+                ([False] * 5, 0, [3600, 4200, 4800, 5400, 6000], False)]:
+            history = []
+            clock = Mock()
+            manager = SimpleNamespace(relaunches=resets)
+            def wait(deadline):
+                clock.monotonic.return_value = deadline
+                history.append((deadline - 60, f'{79 + deadline // 600}/100'))
+                return answers.pop(0)
+            manager.wait_until = Mock(side_effect=wait)
+            ns = self.load(MANAGER=manager, time=clock)
+            ns['_progress_shards'] = lambda path: f'{80 + clock.monotonic.return_value // 600}/100'
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                self.assertIs(ns['_wait_with_progress'](3600, 0, history), result)
+            self.assertEqual([c.args[0] for c in manager.wait_until.call_args_list], expected)
+            self.assertEqual(stream.getvalue().splitlines(),
+                             [f'GGA_STARTUP limit_s={limit}' for limit in expected[1:]])
+
+    def test_stalled_after_extension(self):
+        clock = Mock()
+        clock.monotonic.side_effect = [3600, 4200]
+        manager = SimpleNamespace(wait_until=Mock(return_value=False))
+        ns = self.load(MANAGER=manager, time=clock)
+        ns['_progress_shards'] = lambda path: '35/38'
+        history = [(3200, '34/38'), (3590, '35/38'), (3800, '35/38')]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(ns['_wait_with_progress'](3600, 0, history))
+        self.assertEqual(manager.wait_until.call_count, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

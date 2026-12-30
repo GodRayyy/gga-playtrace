@@ -24,6 +24,9 @@ def _progress(events, build, stage, tasks):
                 if line.startswith('SGLang pid ') and not trial:
                     result['last_marker'] = 'server_launched'
                 if not trial:
+                    limit = re.fullmatch(r'GGA_STARTUP limit_s=(4200|4800|5400|6000)', line)
+                    if limit:
+                        result['limit_s'] = int(limit[1])
                     start = re.fullmatch(r'GGA_STARTUP wait_s=(\d{1,6}) shards=(unknown|\d{1,6}/\d{1,6})', line)
                     if start:
                         result.update(last_marker='loading', wait_s=int(start[1]))
