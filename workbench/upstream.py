@@ -81,5 +81,14 @@ PACK=next(root.rglob('gga_practice/install.py')).parents[1]
 harness=prepare_games(harness,PACK)
 print('PRACTICE_ROOT',harness,flush=True)"""
     cold['oz6'] = script('environment') + '\n' + cold['oz6'].replace('sys.path.insert(0, str(harness))', setup)
-    cold['jam'] = script('jam')
+    cold['jam'] = practice_script()
     return cold
+
+
+def practice_script():
+    source = script('jam')
+    slot = "        src=Path(folder)/'data/extra_games'/genre/slug"
+    if source.count(slot) != 1:
+        raise ValueError('Practice installer changed. Review the asset staging step.')
+    source = source.replace(slot, slot + '\n        src=practice_layout(harness,src,key)')
+    return script('practice_styles') + '\n' + source

@@ -11,6 +11,90 @@ from unittest.mock import Mock, patch
 from . import build, cloud, evidence, flow, upstream
 
 
+class PracticeStyles(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root=Path(tmp.name)
+        self.harness=root/'lab'
+        self.harness.mkdir()
+        (self.harness/'lab.ready').touch()
+        self.game=root/'source'
+        (self.game/'css').mkdir(parents=True)
+        (self.game/'index.html').write_bytes(b'<link href="css/game.min.css" rel="stylesheet">')
+        (self.game/'css/game.css').write_bytes(b'body { margin: 0 }')
+        (self.game/'logic.js').write_bytes(b'void 0')
+        self.env={}
+        exec(upstream.script('practice_styles'),self.env)
+        self.env['PRACTICE_STYLES']={'demo':self.pins()}
+
+    def pins(self):
+        return tuple(build.sha((self.game/f).read_bytes()) for f in ('index.html','css/game.css'))
+
+    def stage(self):
+        return self.env['practice_layout'](self.harness,self.game,'demo')
+
+    def test_private_copy(self):
+        prior=self.pins()
+        result=self.stage()
+        self.assertEqual(self.stage(),result)
+        self.assertTrue(result.is_relative_to(self.harness.resolve()))
+        self.assertFalse((self.game/'css/game.min.css').exists())
+        self.assertEqual(self.pins(),prior)
+        self.assertEqual((self.game/'css/game.css').read_bytes(),(result/'css/game.min.css').read_bytes())
+        self.assertEqual((self.game/'logic.js').read_bytes(),(result/'logic.js').read_bytes())
+        self.assertIs(self.env['practice_layout'](self.harness,self.game,'other'),self.game)
+
+    def test_existing_bundle_and_changed_input(self):
+        bundle=self.game/'css/game.min.css'
+        bundle.write_bytes(b'different')
+        with self.assertRaises(ValueError):
+            self.stage()
+        self.assertEqual(bundle.read_bytes(),b'different')
+        bundle.unlink()
+        (self.game/'css/game.css').write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            self.stage()
+
+    def test_modified_overlay(self):
+        result=self.stage()
+        (result/'logic.js').write_bytes(b'new code')
+        with self.assertRaises(ValueError):
+            self.stage()
+        self.assertEqual((self.game/'logic.js').read_bytes(),b'void 0')
+
+    def test_private_target(self):
+        fn=self.env['practice_layout']
+        with self.assertRaises(RuntimeError):
+            fn(self.game,self.game,'demo')
+        (self.harness/'lab.ready').unlink()
+        with self.assertRaises(RuntimeError):
+            self.stage()
+        self.assertFalse((self.harness/'.practice-layout').exists())
+
+    def test_link_rejected(self):
+        (self.harness/'.practice-layout').symlink_to(self.game,target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.stage()
+        self.assertFalse((self.game/'demo').exists())
+
+    def test_installation_point(self):
+        src=upstream.practice_script()
+        compile(src,'practice','exec')
+        self.assertEqual(src.count('src=practice_layout(harness,src,key)'),1)
+        self.assertLess(src.index('src=practice_layout('),src.index('link.symlink_to(src'))
+        with patch.object(upstream,'script',return_value='other'):
+            with self.assertRaisesRegex(ValueError,'installer changed'):
+                upstream.practice_script()
+
+    @unittest.skipUnless(upstream.SOURCE.exists(), 'Needs pinned model source')
+    def test_lab_only(self):
+        parts=upstream.base_cells()
+        self.assertFalse(any('practice_layout' in s for s in parts.values()))
+        lab=upstream.lab_cells(parts)
+        self.assertEqual([k for k,v in lab.items() if 'practice_layout' in v],['jam'])
+
+
 @unittest.skipUnless(upstream.SOURCE.exists(), 'Run ./gga upstream for integration tests')
 class Workbench(unittest.TestCase):
     def setUp(self):
