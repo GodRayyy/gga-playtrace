@@ -15,6 +15,7 @@ def _alarm(*args):
 def _progress(events, build, stage, tasks):
     seen = 0
     trial = False
+    failed_opener = False
     result = {'expected': len(tasks), 'observed_results': 0, 'last_marker': None}
     try:
         for event in events:
@@ -48,6 +49,12 @@ def _progress(events, build, stage, tasks):
                         return {'last_marker': 'unexpected_trial'}
                     result['last_marker'] = 'trial'
                     trial = True
+                if trial and line == 'GGA_RECOVERY screen1 initial':
+                    if stage != 'screen' or not failed_opener or seen != 1 or result.get('recovered'):
+                        return {'last_marker': 'incomplete_log'}
+                    seen = 0
+                    failed_opener = False
+                    result.update(last_marker='opening_recovery', observed_results=0, recovered=True)
                 if trial and line.startswith(('GGA_STEP ', 'GGA_RESULT ')):
                     fields = line.split(maxsplit=4)
                     if (len(fields) < 4 or seen >= len(tasks) or
@@ -55,6 +62,7 @@ def _progress(events, build, stage, tasks):
                         result['last_marker'] = 'incomplete_log'
                         return result
                     if fields[0] == 'GGA_RESULT':
+                        failed_opener = seen == 0 and len(fields) == 5 and fields[4].startswith('False ')
                         seen += 1
                         result.update(last_marker='result', observed_results=seen)
                         result.pop('game_time_s', None)
